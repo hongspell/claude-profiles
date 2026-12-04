@@ -4,13 +4,18 @@
 //! 默认的那个总是回车键对应的，Esc 是取消。
 
 use std::cell::Cell;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use objc2::MainThreadOnly;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSPopUpButton};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceCustomization,
+    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBezierPath,
+    NSBitmapImageFileType, NSColor, NSGraphicsContext, NSPopUpButton, NSWorkspace,
+};
+use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 /// 一人一个按钮最多到几个去处。
 const BUTTONS_UP_TO: usize = 3;
@@ -28,27 +33,44 @@ pub enum Picked {
     TimedOut,
 }
 
-/// 弹出来问，等人答了才返回。`default` 是默认选中的那个。
-///
-/// `auto_close` 是测试用的：过这么多秒自己关掉。
-/// `press` 也是测试用的：框出来之后替人按下标题是它的那个按钮（去处多到用下拉列表时，是先在列表里选中它再按“打开”）。
-/// 走的是按钮自己的点击动作，所以按钮次序、列表下标和返回值之间的对应关系都被走到了。
-pub fn ask(
-    app: &Retained<NSApplication>,
-    title: &str,
-    detail: &str,
-    options: &[String],
-    default: usize,
-    auto_close: Option<u64>,
-    press: Option<&str>,
-) -> Picked {
-    let mtm = app.mtm();
-    let default = default.min(options.len().saturating_sub(1));
+/// 要问的事。
+pub struct Question<'a> {
+    pub title: &'a str,
+    pub detail: &'a str,
+    pub options: &'a [String],
+    /// 默认选中的那个。
+    pub default: usize,
+    /// 框里的图标取自哪个应用。这个程序自己没有图标，不设的话是一个通用的文件夹。
+    pub icon_of: Option<&'a Path>,
+}
+
+/// 搭好了、还没弹出来的那个框。
+struct Built {
+    alert: Retained<NSAlert>,
+    /// 按钮的次序：第一个是回车对应的默认按钮。`order[i]` 是第 i 个按钮代表哪个去处。用下拉列表时是空的。
+    order: Vec<usize>,
+    popup: Option<Retained<NSPopUpButton>>,
+    cancel_at: usize,
+}
+
+fn build(mtm: MainThreadMarker, question: &Question) -> Built {
+    let Question {
+        title,
+        detail,
+        options,
+        icon_of,
+        ..
+    } = *question;
+    let default = question.default.min(options.len().saturating_sub(1));
     let alert = NSAlert::new(mtm);
+    if let Some(app) = icon_of.and_then(Path::to_str) {
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(app));
+        // SAFETY：给的是一张有效的图，不是空。
+        unsafe { alert.setIcon(Some(&icon)) };
+    }
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(detail));
 
-    // 按钮的次序：第一个是回车对应的默认按钮。`order[i]` 是第 i 个按钮代表哪个去处。
     let mut order: Vec<usize> = Vec::new();
     let mut popup = None;
     if options.len() <= BUTTONS_UP_TO {
@@ -71,6 +93,83 @@ pub fn ask(
     let cancel = alert.addButtonWithTitle(&NSString::from_str("取消"));
     cancel.setKeyEquivalent(&NSString::from_str(ESCAPE));
     let cancel_at = alert.buttons().len() - 1;
+    Built {
+        alert,
+        order,
+        popup,
+        cancel_at,
+    }
+}
+
+/// 不弹出来，把这个框画成一张 PNG。探测用：不需要屏幕亮着，锁屏时也能看它长什么样。
+/// 窗口的毛玻璃底色画不出来（那是窗口服务器合成的），所以先垫一层窗口背景色。
+pub fn render(
+    mtm: MainThreadMarker,
+    question: &Question,
+    dark: bool,
+    out: &Path,
+) -> Result<(), String> {
+    let built = build(mtm, question);
+    let window = built.alert.window();
+    // SAFETY：AppKit 导出的两个常量，进程存续期间一直有效。
+    let name = unsafe {
+        if dark {
+            NSAppearanceNameDarkAqua
+        } else {
+            NSAppearanceNameAqua
+        }
+    };
+    let appearance = NSAppearance::appearanceNamed(name).ok_or("没有这个外观")?;
+    window.setAppearance(Some(&appearance));
+    built.alert.layout();
+    let view = window.contentView().ok_or("这个框没有内容")?;
+    view.layoutSubtreeIfNeeded();
+    let bounds = view.bounds();
+    let bitmap = view
+        .bitmapImageRepForCachingDisplayInRect(bounds)
+        .ok_or("建不了位图")?;
+    // 先把整张位图涂成窗口大致的底色，再让各个控件画上去。
+    let shade = if dark { 0.17 } else { 0.93 };
+    if let Some(context) = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap) {
+        let before = NSGraphicsContext::currentContext();
+        NSGraphicsContext::setCurrentContext(Some(&context));
+        NSColor::colorWithSRGBRed_green_blue_alpha(shade, shade, shade, 1.0).setFill();
+        NSBezierPath::fillRect(bounds);
+        context.flushGraphics();
+        NSGraphicsContext::setCurrentContext(before.as_deref());
+    }
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
+    // SAFETY：属性字典是空的。
+    let tiff = unsafe {
+        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }
+    .ok_or("转不成 PNG")?;
+    let path = out.to_str().ok_or("输出路径不是 UTF-8")?;
+    if tiff.writeToFile_atomically(&NSString::from_str(path), true) {
+        Ok(())
+    } else {
+        Err(format!("写不了 {path}"))
+    }
+}
+
+/// 弹出来问，等人答了才返回。
+///
+/// `auto_close` 是测试用的：过这么多秒自己关掉。
+/// `press` 也是测试用的：框出来之后替人按下标题是它的那个按钮（去处多到用下拉列表时，是先在列表里选中它再按“打开”）。
+/// 走的是按钮自己的点击动作，所以按钮次序、列表下标和返回值之间的对应关系都被走到了。
+pub fn ask(
+    app: &Retained<NSApplication>,
+    question: &Question,
+    auto_close: Option<u64>,
+    press: Option<&str>,
+) -> Picked {
+    let options = question.options;
+    let Built {
+        alert,
+        order,
+        popup,
+        cancel_at,
+    } = build(app.mtm(), question);
 
     let timed_out = Rc::new(Cell::new(false));
     if let Some(secs) = auto_close {

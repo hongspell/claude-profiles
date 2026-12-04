@@ -28,7 +28,7 @@
 - **链接送对地方**：可选的链接路由接管 `claude://`（登录回调之类），只有一个 Claude 在运行就直接给它，
   有好几个就问你。
 
-<img src="assets/chooser.png" alt="有几个 Claude 在运行时，问链接交给哪一个" width="330">
+<img src="assets/chooser.png" alt="有几个 Claude 在运行时，问链接交给哪一个" width="260">
 
 ## 要求
 

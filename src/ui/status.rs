@@ -190,6 +190,39 @@ fn badge(letter: &str, color: Color, attention: bool) -> Retained<NSImage> {
     NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(BADGE, BADGE), false, &block)
 }
 
+/// 把一排徽标放大画在一张图上，上半张垫浅色菜单栏的底、下半张垫深色的，每个徽标再画一个带红点的。
+/// 探测用：不需要屏幕亮着就能看徽标在两种菜单栏上长什么样。返回 TIFF 数据。
+pub fn sample_sheet(
+    samples: &[(String, Color)],
+    scale: f64,
+) -> Option<Retained<objc2_foundation::NSData>> {
+    let cell = (BADGE + 8.0) * scale;
+    let width = cell * (samples.len() as f64) * 2.0;
+    let samples = samples.to_vec();
+    let block = RcBlock::new(move |rect: NSRect| -> Bool {
+        for (row, shade) in [(0.0, 0.16), (1.0, 0.93)] {
+            NSColor::colorWithSRGBRed_green_blue_alpha(shade, shade, shade, 1.0).setFill();
+            NSBezierPath::fillRect(NSRect::new(
+                NSPoint::new(rect.origin.x, rect.origin.y + row * cell),
+                NSSize::new(rect.size.width, cell),
+            ));
+            for (index, (letter, color)) in samples.iter().enumerate() {
+                for (slot, attention) in [(0.0, false), (1.0, true)] {
+                    let at = NSPoint::new(
+                        rect.origin.x + ((index as f64) * 2.0 + slot) * cell + 4.0 * scale,
+                        rect.origin.y + row * cell + 4.0 * scale,
+                    );
+                    badge(letter, *color, attention)
+                        .drawInRect(NSRect::new(at, NSSize::new(BADGE * scale, BADGE * scale)));
+                }
+            }
+        }
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(width, cell * 2.0), false, &block)
+        .TIFFRepresentation()
+}
+
 pub struct Status {
     mtm: MainThreadMarker,
     item: Retained<NSStatusItem>,

@@ -3,7 +3,9 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use super::{demo, links, overlay, windows};
+use std::path::Path;
+
+use super::{chooser, demo, links, overlay, status, windows};
 use crate::look::{Color, Look};
 
 /// 认不出的子命令返回 `None`，由调用方打印用法。
@@ -23,8 +25,74 @@ pub fn run(words: &[&str]) -> Option<ExitCode> {
         ["handler", scheme] => handler(scheme),
         ["set-handler", scheme, app] => set_handler(scheme, app),
         ["url-sink", secs] => url_sink(secs.parse().ok()?),
+        ["render", "chooser", count, look, out] => {
+            render_chooser(count.parse().ok()?, look, Path::new(out))
+        }
+        ["render", "badges", out] => render_badges(Path::new(out)),
         _ => return None,
     })
+}
+
+/// 把选择框画成一张 PNG（不弹出来）。`count` 是去处的个数，`look` 是 `light` 或 `dark`。
+fn render_chooser(count: usize, look: &str, out: &Path) -> ExitCode {
+    use objc2_app_kit::NSApplicationActivationPolicy;
+    let dark = match look {
+        "dark" => true,
+        "light" => false,
+        _ => {
+            eprintln!("外观只能是 light 或 dark");
+            return ExitCode::from(2);
+        }
+    };
+    let Some((mtm, _app)) = super::start(NSApplicationActivationPolicy::Accessory) else {
+        return ExitCode::FAILURE;
+    };
+    let names = ["工作", "个人", "Side project", "客户甲", "测试", "备用"];
+    let options: Vec<String> = names
+        .iter()
+        .take(count.max(1))
+        .map(|n| (*n).to_owned())
+        .collect();
+    let question = chooser::Question {
+        title: "用哪个 Claude 打开这条链接？",
+        detail: "claude://login/callback?…",
+        options: &options,
+        default: 1,
+        icon_of: Some(Path::new("/Applications/Claude.app")),
+    };
+    let done = chooser::render(mtm, &question, dark, out);
+    report(done, out)
+}
+
+/// 把调色板里每种颜色的菜单栏徽标画成一张 TIFF：深浅两种菜单栏底色，各带一个有红点的。
+fn render_badges(out: &Path) -> ExitCode {
+    use objc2_app_kit::NSApplicationActivationPolicy;
+    let Some(_started) = super::start(NSApplicationActivationPolicy::Accessory) else {
+        return ExitCode::FAILURE;
+    };
+    let letters = ["工", "个", "S", "客", "W", "测", "a", "备"];
+    let samples: Vec<(String, Color)> = crate::look::PALETTE
+        .iter()
+        .zip(letters)
+        .map(|((_, color), letter)| (letter.to_owned(), *color))
+        .collect();
+    let done = status::sample_sheet(&samples, 4.0)
+        .ok_or_else(|| "画不出来".to_owned())
+        .and_then(|data| std::fs::write(out, data.to_vec()).map_err(|e| format!("写不了：{e}")));
+    report(done, out)
+}
+
+fn report(done: Result<(), String>, out: &Path) -> ExitCode {
+    match done {
+        Ok(()) => {
+            println!("写好了 {}", out.display());
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("没画成：{why}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// 系统现在把某个协议交给谁，还有谁声明了能处理它。只读。

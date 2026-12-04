@@ -228,15 +228,14 @@ impl Forwarder {
         } else {
             shown.to_owned()
         };
-        match chooser::ask(
-            &self.app,
-            "用哪个 Claude 打开这条链接？",
-            &detail,
-            &options,
+        let question = chooser::Question {
+            title: "用哪个 Claude 打开这条链接？",
+            detail: &detail,
+            options: &options,
             default,
-            self.config.auto_close,
-            press,
-        ) {
+            icon_of: Some(&self.config.conf.places.original),
+        };
+        match chooser::ask(&self.app, &question, self.config.auto_close, press) {
             Picked::Option(index) => Some(index),
             Picked::Cancelled | Picked::TimedOut => None,
         }
