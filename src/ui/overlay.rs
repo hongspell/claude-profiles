@@ -1,0 +1,876 @@
+//! 叠加层：给一个进程的窗口画边框的那个界面进程的主体。
+//!
+//! 节奏：平时半秒对一次账；有事（鼠标按下松开、切换应用、切换空间、
+//! 屏幕变了）马上对一次，接下来一小会儿对得快一些；睡眠、锁屏的时候完全不碰窗口。
+//!
+//! 该做什么由 `track` 里的纯逻辑决定，这里只负责三件事：把窗口服务器此刻的样子拿来给它看，
+//! 把它说的动作做到边框窗口上，以及数自己名下的窗口——超过上限就退出，窗口由系统一次收干净。
+
+use std::cell::{Cell, RefCell};
+use std::fmt::Display;
+use std::process::ExitCode;
+use std::ptr::NonNull;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use block2::RcBlock;
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::{
+    NSApplicationActivationOptions, NSApplicationActivationPolicy,
+    NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSRunningApplication,
+    NSWindowCollectionBehavior, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidHideApplicationNotification,
+    NSWorkspaceDidTerminateApplicationNotification, NSWorkspaceDidUnhideApplicationNotification,
+    NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidSleepNotification,
+    NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
+    NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
+};
+use objc2_foundation::{
+    NSDistributedNotificationCenter, NSFileHandle, NSFileHandleDataAvailableNotification,
+    NSNotificationCenter, NSString, NSTimer,
+};
+
+use super::Subscription;
+use super::border::{self, Border, Style};
+use super::status::{Choice, Content, Notice, Status};
+use super::windows;
+use crate::audit;
+use crate::bundle::Bundle;
+use crate::ffi;
+use crate::geom::Rect;
+use crate::log::Log;
+use crate::look::{self, Look};
+use crate::pause::{Pause, Reason};
+use crate::procs;
+use crate::profile::{Places, Profile};
+use crate::tools;
+use crate::track::{self, Action, MAX_BORDERS, Note, Tracker};
+
+/// 界面进程因为“自己的窗口太多”而退出时用的退出码。监护进程看到它就不再把边框开回来。
+pub const EXIT_TOO_MANY_WINDOWS: u8 = 75;
+/// 除了边框，界面进程还可以有这么多个别的窗口（菜单栏项、打开着的菜单之类）。
+pub const SPARE_WINDOWS: usize = 4;
+
+/// 界面进程活多少秒就自己退出。测试用。
+pub const ENV_SECS: &str = "CLAUDE_PROFILES_UI_SECS";
+/// 设了就把每个动作都记进日志。
+pub const ENV_VERBOSE: &str = "CLAUDE_PROFILES_UI_VERBOSE";
+/// 测试钩子，见 [`Hooks`]：`何时:多久`、`何时:几个`（毫秒），以及“不理会锁屏”。
+pub const ENV_TEST_PAUSE: &str = "CLAUDE_PROFILES_UI_TEST_PAUSE";
+pub const ENV_TEST_LEAK: &str = "CLAUDE_PROFILES_UI_TEST_LEAK";
+pub const ENV_TEST_DEAF: &str = "CLAUDE_PROFILES_UI_TEST_DEAF";
+
+/// 平时隔多久对一次账。
+const BASE_MS: u64 = 500;
+/// 有事的时候隔多久对一次账。
+const FAST_MS: u64 = 33;
+/// 一件事之后，快节奏维持多久。
+const HURRY_MS: u64 = 700;
+/// 暂停着、或者没有东西要画的时候，隔多久看一眼。
+const IDLE_MS: u64 = 2000;
+/// 隔多久把自己名下的窗口全数一遍（包括不在屏幕上的）。
+const CENSUS_MS: u64 = 5000;
+/// 隔多久重新看一遍菜单栏项该是什么样（有没有新的告警）。菜单每次点开之前另外现算一遍。
+const STATUS_MS: u64 = 30_000;
+/// 叫系统把 Claude 切到前台之后，过多久看它切过去没有。
+const FRONT_CHECK_SECS: f64 = 0.4;
+
+/// 日志写到哪里。
+pub enum Sink {
+    File(Log),
+    Stdout,
+}
+
+/// 测试用的钩子。平时全是空的。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Hooks {
+    /// 起来这么多毫秒之后人为暂停，再过这么多毫秒恢复。
+    pub pause: Option<(u64, u64)>,
+    /// 起来这么多毫秒之后，在池子外面多建这么多个窗口（模拟“窗口漏了”）。
+    pub leak: Option<(u64, usize)>,
+    /// 不听系统的“睡眠、锁屏”通知，也不看锁屏状态。测试可能正好在锁着屏的时候跑，
+    /// 那时候照规矩边框是不许动的，测试就没法测了。
+    pub deaf: bool,
+}
+
+pub struct Config {
+    /// 给哪个进程的窗口画边框。
+    pub pid: i32,
+    /// 标签上写的名字。
+    pub name: String,
+    pub look: Look,
+    /// 有的话，它的外观设置文件一改就重读。
+    pub profile: Option<Profile>,
+    /// 有的话，菜单里会提示“原版已经是新版本”。
+    pub places: Option<Places>,
+    /// 有的话，菜单里会列出事后检查发现的问题。
+    pub sources: Option<audit::Sources>,
+    /// 有的话，这个进程不再是我们的父进程时就退出。
+    pub parent: Option<i32>,
+    /// 标准输入是监护进程给的一根管道：那一头一关（它要我们走，或者它自己没了），马上收尾退出。
+    pub hangup: bool,
+    /// 有的话，过这么多秒自己退出。
+    pub lifetime: Option<u64>,
+    pub sink: Sink,
+    /// 每个动作都记一行（探测和测试用）。
+    pub verbose: bool,
+    /// 试验用：边框窗口在各个空间里的表现。平时不给。
+    pub behavior: Option<usize>,
+    /// 许不许画边框。上一个界面进程因为窗口太多退出之后，再起的这个就不许了。
+    pub borders: bool,
+    pub hooks: Hooks,
+}
+
+struct Overlay {
+    mtm: MainThreadMarker,
+    config: Config,
+    me: i32,
+    started: Instant,
+    look: Cell<Look>,
+    look_stamp: Cell<Option<SystemTime>>,
+    tracker: RefCell<Tracker>,
+    /// 边框窗口的池子。第几个就是 `track` 里说的第几个槽。只往后添，从不删。
+    borders: RefCell<Vec<Border>>,
+    /// 测试钩子多建出来的窗口。
+    leaked: RefCell<Vec<Border>>,
+    /// 菜单栏项。第一次要它的时候才建，之后只显示、隐藏、换样子。
+    status: RefCell<Option<Rc<Status>>>,
+    /// 下一次重新看菜单栏项的时候。
+    status_due: Cell<u64>,
+    pause: RefCell<Pause>,
+    /// 快节奏维持到什么时候。
+    hurry_until: Cell<u64>,
+    /// 下一次全数窗口的时候。
+    census_due: Cell<u64>,
+    /// 下一次对账的定时器。同一时刻只有一个。
+    pending: RefCell<Option<Retained<NSTimer>>>,
+    standing_down: Cell<bool>,
+    /// 外观在暂停期间改了，边框还没换样子：恢复之后补上。
+    redress: Cell<bool>,
+    /// 经 LaunchServices 切到前台的那一次还没回来。
+    front_busy: Arc<AtomicBool>,
+    ticks: Cell<u64>,
+    clicks: Cell<u64>,
+    /// 订阅的凭据和鼠标监听：留到进程结束。
+    keep: RefCell<Vec<Subscription>>,
+    monitor: RefCell<Option<Retained<AnyObject>>>,
+}
+
+impl Overlay {
+    fn new(mtm: MainThreadMarker, config: Config) -> Self {
+        let look = config.look;
+        let look_stamp = config.profile.as_ref().and_then(look::modified);
+        Self {
+            mtm,
+            config,
+            me: std::process::id() as i32,
+            started: Instant::now(),
+            look: Cell::new(look),
+            look_stamp: Cell::new(look_stamp),
+            tracker: RefCell::new(Tracker::new(MAX_BORDERS)),
+            borders: RefCell::new(Vec::new()),
+            leaked: RefCell::new(Vec::new()),
+            status: RefCell::new(None),
+            status_due: Cell::new(0),
+            pause: RefCell::new(Pause::default()),
+            hurry_until: Cell::new(0),
+            census_due: Cell::new(0),
+            pending: RefCell::new(None),
+            standing_down: Cell::new(false),
+            redress: Cell::new(false),
+            front_busy: Arc::new(AtomicBool::new(false)),
+            ticks: Cell::new(0),
+            clicks: Cell::new(0),
+            keep: RefCell::new(Vec::new()),
+            monitor: RefCell::new(None),
+        }
+    }
+
+    /// 从起来到现在过了多少毫秒。系统睡着的那段时间不算。
+    fn now(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    fn say(&self, text: impl Display) {
+        match &self.config.sink {
+            Sink::File(log) => log.line(text),
+            Sink::Stdout => println!("{text}"),
+        }
+    }
+
+    fn detail(&self, text: impl Display) {
+        if self.config.verbose {
+            self.say(text);
+        }
+    }
+
+    fn finish(&self, why: &str, code: u8) -> ! {
+        let tally = self.tracker.borrow().tally();
+        self.detail(format_args!(
+            "tally created={} placed={} hidden={} raised={} realigned={} given_up={} ticks={} clicks={}",
+            tally.created,
+            tally.placed,
+            tally.hidden,
+            tally.raised,
+            tally.realigned,
+            tally.given_up,
+            self.ticks.get(),
+            self.clicks.get()
+        ));
+        self.say(format_args!(
+            "界面进程结束：{why}。边框窗口一共建过 {} 个，摆上去 {} 次，收起 {} 次，重排次序 {} 次，重新对齐 {} 次；对账 {} 次，收到鼠标事件 {} 次",
+            tally.created,
+            tally.placed,
+            tally.hidden,
+            tally.raised,
+            tally.realigned,
+            self.ticks.get(),
+            self.clicks.get()
+        ));
+        std::process::exit(i32::from(code))
+    }
+
+    fn behavior(&self) -> NSWindowCollectionBehavior {
+        match self.config.behavior {
+            Some(bits) => NSWindowCollectionBehavior(bits),
+            // 哪个空间都在、切换空间和调度中心里不跟着别的窗口动、全屏应用的空间里也能出现。
+            None => {
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::Stationary
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary
+            }
+        }
+    }
+
+    /// 过 `ms` 毫秒对一次账。已经定好的那一次作废。
+    fn schedule(self: &Rc<Self>, ms: u64) {
+        if let Some(old) = self.pending.borrow_mut().take() {
+            old.invalidate();
+        }
+        let this = self.clone();
+        let timer = super::after(ms as f64 / 1000.0, move || this.tick());
+        *self.pending.borrow_mut() = Some(timer);
+    }
+
+    /// 出了件可能让窗口变样的事：马上对一次账，接下来一小会儿对得快一些。
+    fn poke(self: &Rc<Self>) {
+        self.hurry_until.set(self.now() + HURRY_MS);
+        self.schedule(0);
+    }
+
+    fn pause(self: &Rc<Self>, reason: Reason) {
+        if self.config.hooks.deaf && reason != Reason::Test {
+            return;
+        }
+        let began = self.pause.borrow_mut().set(reason, self.now());
+        if began {
+            self.say(format_args!("暂停（{}）：不再碰窗口", reason.text()));
+        }
+    }
+
+    fn resume(self: &Rc<Self>, reason: Reason) {
+        let ended = self.pause.borrow_mut().clear(reason);
+        if ended {
+            self.say(format_args!("恢复（{}结束）：对齐一次", reason.text()));
+            self.poke();
+        }
+    }
+
+    fn window_limit(&self) -> usize {
+        self.borders.borrow().len() + SPARE_WINDOWS
+    }
+
+    fn too_many(&self, count: usize) -> ! {
+        let why = format!(
+            "自己名下的窗口有 {count} 个，超过上限 {}（边框 {} 个加 {SPARE_WINDOWS} 个余量），停用边框",
+            self.window_limit(),
+            self.borders.borrow().len()
+        );
+        self.finish(&why, EXIT_TOO_MANY_WINDOWS)
+    }
+
+    /// 把自己名下的窗口全数一遍，不在屏幕上的也算。
+    fn census(&self, now: u64) {
+        self.census_due.set(now + CENSUS_MS);
+        let Some(all) = windows::all() else { return };
+        let mine = all.iter().filter(|window| window.pid == self.me).count();
+        self.detail(format_args!(
+            "census windows={mine} limit={}",
+            self.window_limit()
+        ));
+        if mine > self.window_limit() {
+            self.too_many(mine);
+        }
+    }
+
+    /// 外观设置文件改过就重读，已经有的边框当场换样子。
+    fn reload_look(&self) {
+        let Some(profile) = &self.config.profile else {
+            return;
+        };
+        let stamp = look::modified(profile);
+        if stamp == self.look_stamp.get() {
+            return;
+        }
+        self.look_stamp.set(stamp);
+        self.adopt_look(look::load(profile));
+    }
+
+    /// 换成新的外观设置：已经有的边框当场换样子，菜单栏项下一次对账时跟上。
+    fn adopt_look(&self, fresh: Look) {
+        if fresh == self.look.get() {
+            return;
+        }
+        self.look.set(fresh);
+        self.say(format_args!("外观设置改了：{fresh}"));
+        if self.pause.borrow().active() {
+            // 暂停着就不碰窗口，换样子也算碰：记下来，恢复之后补。
+            self.redress.set(true);
+        } else {
+            self.dress_all();
+        }
+        self.status_due.set(0);
+    }
+
+    fn dress_all(&self) {
+        self.redress.set(false);
+        let style = Style::of(&self.look.get(), &self.config.name);
+        for border in self.borders.borrow().iter() {
+            border.dress(&style);
+        }
+    }
+
+    /// 菜单里该写什么。只读几个小文件。
+    fn content(&self) -> Content {
+        let look = self.look.get();
+        let mut title = self.config.name.clone();
+        let mut notices = Vec::new();
+        if !self.config.borders {
+            notices.push(Notice::new(
+                "边框已停用：窗口数超过了上限，重开这个 profile 后恢复（界面进程自己名下的窗口超过了上限；为了不让窗口越攒越多，这次运行里不再画边框）",
+            ));
+        }
+        if let Some(profile) = &self.config.profile {
+            let copy = Bundle::read(&profile.copy_path());
+            if let Bundle::Present(version) = &copy {
+                title = format!("{title} · Claude {version}");
+            }
+            if let Some(sources) = &self.config.sources {
+                notices.extend(
+                    audit::check(profile, sources)
+                        .iter()
+                        .map(|finding| Notice::new(finding.to_string())),
+                );
+            }
+            if let Some(places) = &self.config.places
+                && let (Bundle::Present(copy), Bundle::Present(original)) =
+                    (&copy, Bundle::read(&places.original))
+                && *copy < original
+            {
+                notices.push(Notice::new(format!(
+                    "原版已是 {original}，这个 profile 重开后生效（现在用的是 {copy}）"
+                )));
+            }
+        }
+        Content {
+            title,
+            notices,
+            border: look.border,
+            label: look.label,
+            borders_allowed: self.config.borders,
+        }
+    }
+
+    /// 让菜单栏项和现在的设置、现在的告警对上。设置里关了它就藏起来。
+    fn refresh_status(self: &Rc<Self>) {
+        self.status_due.set(self.now() + STATUS_MS);
+        let look = self.look.get();
+        let existing = self.status.borrow().clone();
+        if !look.menu {
+            if let Some(status) = existing {
+                status.show(false);
+            }
+            return;
+        }
+        let status = match existing {
+            Some(status) => status,
+            None => {
+                let opening = Rc::downgrade(self);
+                let chosen = Rc::downgrade(self);
+                let status = Rc::new(Status::new(
+                    self.mtm,
+                    look::letter(&self.config.name),
+                    &format!("profile-{}", self.config.name),
+                    move || {
+                        if let Some(this) = opening.upgrade() {
+                            this.refresh_status();
+                        }
+                    },
+                    move |choice| {
+                        if let Some(this) = chosen.upgrade() {
+                            this.chosen(choice);
+                        }
+                    },
+                ));
+                self.say("菜单栏项放上去了");
+                *self.status.borrow_mut() = Some(status.clone());
+                status
+            }
+        };
+        let content = self.content();
+        self.detail(format_args!(
+            "status title={:?} notices={:?} border={} label={} allowed={}",
+            content.title,
+            content
+                .notices
+                .iter()
+                .map(|notice| notice.short.as_str())
+                .collect::<Vec<_>>(),
+            content.border,
+            content.label,
+            content.borders_allowed
+        ));
+        status.show(true);
+        status.badge(look.color, !content.notices.is_empty());
+        status.fill(&content);
+    }
+
+    /// 菜单里点了一项。
+    fn chosen(self: &Rc<Self>, choice: Choice) {
+        let flip = |look: &mut Look| match choice {
+            Choice::Border => look.border = !look.border,
+            Choice::Label => look.label = !look.label,
+            Choice::Front => {}
+        };
+        match (choice, &self.config.profile) {
+            (Choice::Front, _) => self.bring_to_front(),
+            // 设置写回文件：下次启动还是这样，命令行里看到的也是这样。
+            (_, Some(profile)) => {
+                let mut look = look::load(profile);
+                flip(&mut look);
+                match look::save(profile, &look) {
+                    Ok(()) => self.reload_look(),
+                    Err(e) => self.say(format_args!("外观设置存不下来：{e}")),
+                }
+            }
+            (_, None) => {
+                let mut look = self.look.get();
+                flip(&mut look);
+                self.adopt_look(look);
+            }
+        }
+        self.poke();
+    }
+
+    /// 把我们跟的那个应用切到前台。
+    fn bring_to_front(self: &Rc<Self>) {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(self.config.pid);
+        let asked = app.as_ref().is_some_and(|app| {
+            app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows)
+        });
+        self.detail(format_args!("front asked={asked}"));
+        // 系统可以不照办（它不一定让一个没在前台的程序把别人推到前台）。过一会儿看一眼，
+        // 没切过去就走点 Dock 图标的那条路。
+        let this = self.clone();
+        let _ = super::after(FRONT_CHECK_SECS, move || {
+            let active = app.as_ref().is_some_and(|app| app.isActive());
+            this.detail(format_args!("front active={active}"));
+            if !active {
+                this.front_through_launch_services();
+            }
+        });
+    }
+
+    fn front_through_launch_services(&self) {
+        let Some(profile) = &self.config.profile else {
+            return;
+        };
+        if !ffi::pid_alive(self.config.pid) {
+            return;
+        }
+        // 上一次还没回来就不再叫：点得再多也只有一个线程在等。
+        if self.front_busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // 有包装应用就打开它，和点 Dock 图标完全一样：由监护进程在锁里决定是切到前台还是新起一个。
+        // 这样即使 Claude 恰好在这一刻退出，也不会冒出一个没人看着的实例。
+        let wrapper = self
+            .config
+            .places
+            .as_ref()
+            .map(|places| places.wrapper_path(profile.name()))
+            .filter(|path| path.is_dir());
+        let copy = profile.copy_path();
+        let mut flag = std::ffi::OsString::from(procs::USER_DATA_DIR_FLAG);
+        flag.push(profile.data_dir());
+        self.say(format_args!(
+            "切到前台：直接叫它没有切过去，改经 {} 再叫一次",
+            if wrapper.is_some() {
+                "包装应用"
+            } else {
+                "LaunchServices"
+            }
+        ));
+        let busy = self.front_busy.clone();
+        // `open` 要等对方应答，放到另一个线程去，不卡界面。
+        let spawned = std::thread::Builder::new().spawn(move || {
+            let _ = match &wrapper {
+                Some(wrapper) => tools::open_file(wrapper),
+                None => tools::open_existing(&copy, &[flag]),
+            };
+            busy.store(false, Ordering::SeqCst);
+        });
+        if spawned.is_err() {
+            self.front_busy.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// 跟踪规则记下的事写进日志。它们都是“只记日志、不折腾”的那一类。
+    fn report_notes(&self) {
+        let notes = self.tracker.borrow_mut().take_notes();
+        for note in notes {
+            match note {
+                Note::Misplaced {
+                    target,
+                    wanted,
+                    actual,
+                } => self.say(format_args!(
+                    "边框摆不到窗口 {target} 的位置上（要的是 {wanted}，实际是 {actual}）：先收起来，等它动了再试"
+                )),
+                Note::Misordered { target, front } => self.say(format_args!(
+                    "边框排不到窗口 {target} 的正上方（它前面是窗口 {}）：先随它去，等次序变了再试",
+                    front.map_or_else(|| "无".to_owned(), |id| id.to_string())
+                )),
+                Note::Overflow { targets, cap } => self.say(format_args!(
+                    "要画边框的窗口有 {targets} 个，边框最多 {cap} 个：多出来的没有边框"
+                )),
+            }
+        }
+    }
+
+    /// 把所有边框收起来（不销毁），等条件变了再说。
+    fn stand_down(&self, why: &str) {
+        if !self.standing_down.replace(true) {
+            self.detail(format_args!("stand-down {why}"));
+        }
+        let actions = self.tracker.borrow_mut().stand_down();
+        self.apply(&actions);
+    }
+
+    fn apply(&self, actions: &[Action]) {
+        if actions.is_empty() {
+            return;
+        }
+        let height = super::main_height(self.mtm);
+        let displays = super::displays(self.mtm);
+        let style = Style::of(&self.look.get(), &self.config.name);
+        for action in actions {
+            match *action {
+                Action::Create { slot } => {
+                    let border = Border::new(self.mtm, self.behavior());
+                    let number = border.number();
+                    let count = {
+                        let mut borders = self.borders.borrow_mut();
+                        borders.push(border);
+                        borders.len()
+                    };
+                    if let Some(number) = number {
+                        self.tracker.borrow_mut().created(slot, number);
+                    }
+                    self.say(format_args!(
+                        "建了第 {count} 个边框窗口（窗口编号 {}）",
+                        number.unwrap_or(0)
+                    ));
+                    self.detail(format_args!(
+                        "create slot={slot} window={}",
+                        number.unwrap_or(0)
+                    ));
+                }
+                Action::Hide { slot } => {
+                    if let Some(border) = self.borders.borrow().get(slot) {
+                        border.hide();
+                    }
+                    self.detail(format_args!("hide slot={slot}"));
+                }
+                Action::Place {
+                    slot,
+                    target,
+                    bounds,
+                } => {
+                    let Some(height) = height else { continue };
+                    let radius = if track::fills_a_display(bounds, &displays) {
+                        0.0
+                    } else {
+                        border::window_corner_radius()
+                    };
+                    if let Some(border) = self.borders.borrow().get(slot) {
+                        border.place(bounds.flipped(height), &style, radius, target);
+                    }
+                    self.detail(format_args!(
+                        "place slot={slot} target={target} at={bounds} radius={radius}"
+                    ));
+                }
+                Action::Raise { slot, target } => {
+                    if let Some(border) = self.borders.borrow().get(slot) {
+                        border.raise(target);
+                    }
+                    self.detail(format_args!("raise slot={slot} target={target}"));
+                }
+            }
+        }
+    }
+
+    /// 对一次账。
+    fn tick(self: &Rc<Self>) {
+        let now = self.now();
+        self.ticks.set(self.ticks.get() + 1);
+        if !ffi::pid_alive(self.config.pid) {
+            self.finish("它跟的那个进程已经退出", 0);
+        }
+        if let Some(parent) = self.config.parent
+            && ffi::parent_pid() != parent
+        {
+            self.finish("监护进程不在了", 0);
+        }
+        self.reload_look();
+
+        if self.pause.borrow().active() {
+            // 暂停着：不碰窗口。只是隔一阵直接问一次系统，免得漏了“恢复”的通知就一直停着。
+            if let Some(seen) = windows::session() {
+                let lifted = self.pause.borrow_mut().review(now, seen);
+                for reason in &lifted {
+                    self.say(format_args!(
+                        "没等到“{}”结束的通知，按系统此刻的状态解除",
+                        reason.text()
+                    ));
+                }
+                if !lifted.is_empty() && !self.pause.borrow().active() {
+                    self.say("恢复：对齐一次");
+                    self.poke();
+                    return;
+                }
+            }
+            self.schedule(IDLE_MS);
+            return;
+        }
+
+        if self.redress.get() {
+            self.dress_all();
+        }
+        if now >= self.status_due.get() {
+            self.refresh_status();
+        }
+        // 不画边框的时候也照样数自己的窗口：上限管的是这个进程，不只是边框。
+        if now >= self.census_due.get() {
+            self.census(now);
+        }
+        let look = self.look.get();
+        if !self.config.borders || !(look.border || look.label) {
+            self.stand_down("边框和标签都关着");
+            self.schedule(IDLE_MS);
+            return;
+        }
+        let Some(list) = windows::on_screen() else {
+            self.schedule(BASE_MS);
+            return;
+        };
+        self.standing_down.set(false);
+        let targets = track::targets(&list, self.config.pid);
+        let mine: Vec<(u32, Rect)> = list
+            .iter()
+            .filter(|window| window.pid == self.me)
+            .map(|window| (window.id, window.bounds))
+            .collect();
+        if mine.len() > self.window_limit() {
+            self.too_many(mine.len());
+        }
+        let actions = self.tracker.borrow_mut().observe(now, &targets, &mine);
+        let created = actions
+            .iter()
+            .any(|action| matches!(action, Action::Create { .. }));
+        self.apply(&actions);
+        self.report_notes();
+        if created || now >= self.census_due.get() {
+            self.census(now);
+        }
+        let busy = self.tracker.borrow().unsettled()
+            || now < self.hurry_until.get()
+            || NSEvent::pressedMouseButtons() != 0;
+        self.schedule(if busy { FAST_MS } else { BASE_MS });
+    }
+
+    fn subscribe(self: &Rc<Self>) {
+        let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+        let mut keep = Vec::new();
+
+        // 这些事之后窗口的样子可能变了：马上对一次账。
+        // SAFETY: AppKit 导出的通知名常量，进程存续期间一直有效。
+        let nudges = unsafe {
+            [
+                NSWorkspaceDidActivateApplicationNotification,
+                NSWorkspaceActiveSpaceDidChangeNotification,
+                NSWorkspaceDidHideApplicationNotification,
+                NSWorkspaceDidUnhideApplicationNotification,
+                // 有应用退出了：也许就是我们跟的那个，对账时会发现并跟着结束。
+                NSWorkspaceDidTerminateApplicationNotification,
+            ]
+        };
+        for name in nudges {
+            let this = self.clone();
+            keep.push(super::on(&workspace, name, move || this.poke()));
+        }
+        let this = self.clone();
+        keep.push(super::on(
+            &NSNotificationCenter::defaultCenter(),
+            // SAFETY: 同上。
+            unsafe { NSApplicationDidChangeScreenParametersNotification },
+            move || this.poke(),
+        ));
+
+        // 成对的“暂停 / 恢复”。
+        // SAFETY: 同上。
+        let pairs = unsafe {
+            [
+                (
+                    NSWorkspaceWillSleepNotification,
+                    NSWorkspaceDidWakeNotification,
+                    Reason::Asleep,
+                ),
+                (
+                    NSWorkspaceScreensDidSleepNotification,
+                    NSWorkspaceScreensDidWakeNotification,
+                    Reason::ScreensOff,
+                ),
+                (
+                    NSWorkspaceSessionDidResignActiveNotification,
+                    NSWorkspaceSessionDidBecomeActiveNotification,
+                    Reason::Away,
+                ),
+            ]
+        };
+        for (begin, end, reason) in pairs {
+            let this = self.clone();
+            keep.push(super::on(&workspace, begin, move || this.pause(reason)));
+            let this = self.clone();
+            keep.push(super::on(&workspace, end, move || this.resume(reason)));
+        }
+        // 锁屏和解锁没有 AppKit 的通知，系统是在“分布式通知”里说的。
+        let everyone = NSDistributedNotificationCenter::defaultCenter();
+        let this = self.clone();
+        keep.push(super::on(
+            &everyone,
+            &NSString::from_str("com.apple.screenIsLocked"),
+            move || this.pause(Reason::Locked),
+        ));
+        let this = self.clone();
+        keep.push(super::on(
+            &everyone,
+            &NSString::from_str("com.apple.screenIsUnlocked"),
+            move || this.resume(Reason::Locked),
+        ));
+        // 监护进程拿着我们标准输入的另一头。Claude 一退出它就把那头关掉，它自己没了那头也会关：
+        // 我们这边读到“没有了”就收尾。不用等下一次对账，也不用为这个去轮询。
+        if self.config.hangup {
+            let stdin = NSFileHandle::fileHandleWithStandardInput();
+            let this = self.clone();
+            let handle = stdin.clone();
+            keep.push(super::on(
+                &NSNotificationCenter::defaultCenter(),
+                // SAFETY: Foundation 导出的通知名常量，进程存续期间一直有效。
+                unsafe { NSFileHandleDataAvailableNotification },
+                move || {
+                    if handle.availableData().length() == 0 {
+                        this.finish("监护进程让它收工", 0);
+                    }
+                    // 管道里不该有别的东西；真有的话读掉，接着等。
+                    handle.waitForDataInBackgroundAndNotify();
+                },
+            ));
+            stdin.waitForDataInBackgroundAndNotify();
+        }
+        *self.keep.borrow_mut() = keep;
+
+        // 别的应用里的鼠标按下和松开：拖窗口、点窗口都从这里开始。只是一个“该去看看了”的信号，
+        // 不看事件的内容。收不到也不要紧，平时半秒一次的对账照样会发现变化，只是慢一点。
+        let this = self.clone();
+        let block = RcBlock::new(move |_: NonNull<NSEvent>| {
+            this.clicks.set(this.clicks.get() + 1);
+            this.poke();
+        });
+        let monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+            NSEventMask::LeftMouseDown | NSEventMask::LeftMouseUp,
+            &block,
+        );
+        if monitor.is_none() {
+            self.say("装不上全局鼠标监听：窗口被拖动时，边框要慢半拍才会跟上");
+        }
+        *self.monitor.borrow_mut() = monitor;
+    }
+
+    /// 测试钩子：在池子外面多建几个窗口，模拟“窗口漏了”。
+    fn leak(&self, count: usize) {
+        let mut leaked = self.leaked.borrow_mut();
+        for _ in 0..count {
+            leaked.push(Border::new(self.mtm, self.behavior()));
+        }
+        self.detail(format_args!("leak windows={count}"));
+    }
+}
+
+pub fn run(config: Config) -> ExitCode {
+    let Some((mtm, app)) = super::start(NSApplicationActivationPolicy::Accessory) else {
+        eprintln!("界面只能在主线程上起");
+        return ExitCode::FAILURE;
+    };
+    let lifetime = config.lifetime;
+    let hooks = config.hooks;
+    let overlay = Rc::new(Overlay::new(mtm, config));
+    overlay.say(format_args!(
+        "界面进程起来了：跟 pid {}；{}",
+        overlay.config.pid,
+        overlay.look.get()
+    ));
+    overlay.subscribe();
+    // 起来的时候屏幕已经锁着、灭着：通知早就发过了，不会再来，所以直接问一次。
+    if let Some(seen) = windows::session() {
+        if seen.locked {
+            overlay.pause(Reason::Locked);
+        }
+        if seen.display_asleep {
+            overlay.pause(Reason::ScreensOff);
+        }
+        // 问错了也不会一直停着：之后每隔一阵核对，连着两次说“在前台”就解除。
+        if !seen.on_console {
+            overlay.pause(Reason::Away);
+        }
+    }
+
+    if let Some(secs) = lifetime {
+        let this = overlay.clone();
+        let _ = super::after(secs as f64, move || this.finish("到了给定的时限", 0));
+        // 主线程万一卡住，还有另一个线程兜底。
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(secs + 3));
+            std::process::exit(0);
+        });
+    }
+    if let Some((at, length)) = hooks.pause {
+        let this = overlay.clone();
+        let _ = super::after(at as f64 / 1000.0, move || this.pause(Reason::Test));
+        let this = overlay.clone();
+        let _ = super::after((at + length) as f64 / 1000.0, move || {
+            this.resume(Reason::Test)
+        });
+    }
+    if let Some((at, count)) = hooks.leak {
+        let this = overlay.clone();
+        let _ = super::after(at as f64 / 1000.0, move || this.leak(count));
+    }
+    overlay.poke();
+    app.run();
+    ExitCode::SUCCESS
+}

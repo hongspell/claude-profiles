@@ -1,0 +1,47 @@
+[package]
+name = "claude-profiles"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Run several Claude desktop accounts side by side on macOS"
+license = "MIT"
+repository = "https://github.com/hongspell/claude-profiles"
+readme = "README.md"
+publish = false
+
+# 两个程序。常驻的那些角色（监护进程、后台助手）和命令行在 `claude-profiles` 里，它只用 libc；
+# 要 AppKit 的事（边框、菜单栏项、提示框）在 `claude-profiles-ui` 里。测试会检查前者没有链接 AppKit。
+[[bin]]
+name = "claude-profiles"
+path = "src/main.rs"
+
+[[bin]]
+name = "claude-profiles-ui"
+path = "src/ui_main.rs"
+
+[dependencies]
+libc = "0.2.191"
+# 界面只用 objc2 系列直接调 AppKit。只开用到的类，免得把整个 AppKit 的绑定都编进来。
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "objc2-core-foundation",
+    "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDate", "NSDictionary",
+    "NSDistributedNotificationCenter", "NSEnumerator", "NSError", "NSFileHandle", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSRunLoop",
+    "NSString", "NSThread", "NSTimer", "NSURL", "NSValue",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "libc", "objc2-core-foundation",
+    "NSAlert", "NSApplication", "NSAttributedString", "NSBezierPath", "NSButton", "NSCell", "NSColor",
+    "NSColorSpace", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext",
+    "NSImage", "NSMenu", "NSMenuItem", "NSPanel", "NSParagraphStyle", "NSPopUpButton", "NSResponder", "NSRunningApplication",
+    "NSScreen", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStringDrawing", "NSText", "NSView",
+    "NSWindow", "NSWorkspace",
+] }
+
+# 端到端测试用的假 Claude。算作 example：不带 `--test` 的 `cargo test` 会顺带编译它，`cargo build` 不会，
+# 只跑 `cargo test --test e2e` 也不会——改了它要先 `cargo build --release --examples`（测试会检查它是不是比源码旧）。
+[[example]]
+name = "fake_claude"
+path = "tests/support/fake_claude.rs"

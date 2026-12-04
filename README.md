@@ -1,0 +1,195 @@
+# claude-profiles
+
+在一台 Mac 上同时用多个账号的 Claude 桌面版：每个账号一个 **profile**，各有自己的登录状态、自己的 Dock 图标、
+自己颜色的窗口边框。纯 Rust，不联网，不要 sudo，不要任何隐私权限。
+
+> Run several Claude desktop accounts side by side on one Mac. Each profile gets its own data directory,
+> Dock icon and coloured window border. Pure Rust, no network access, no sudo, no privacy permissions.
+> The CLI and its messages are in Chinese.
+
+**非官方项目，与 Anthropic 无关。** 它不修改 Claude 应用本身，只是带着不同的数据目录参数去启动它的副本。
+
+![两个 profile 的窗口各有自己颜色的边框和名字标签](assets/borders.png)
+
+## 它做什么
+
+- **账号隔离**：每个 profile 用自己的数据目录启动 Claude（`--user-data-dir`），登录状态互不相干。
+- **每个 profile 一个 Dock 图标**：生成一个小的包装应用，拖进 Dock 就行。点一下，没在运行就启动，在运行就切到前台。
+- **看得出哪个是哪个**：窗口边框、边框上沿的名字标签、菜单栏里的一个小徽标，颜色各不相同，都可以单独关掉。
+- **不会开错账号**：启动后确认 Claude 真的用上了这个 profile 的数据目录，没用上就结束它；后台助手会拦下
+  “不带参数就被启动的副本”（比如直接点了副本自己的图标、登录时系统恢复应用），按正确的方式重开。
+- **跟着原版更新**：副本的自更新是关掉的；原版更新之后，下次启动 profile 时自动重新克隆。
+  `check` 命令会检查关闭自更新有没有失效。
+- **链接送对地方**：可选的链接路由接管 `claude://`（登录回调之类），只有一个 Claude 在运行就直接给它，
+  有好几个就问你。
+
+<img src="assets/chooser.png" alt="有几个 Claude 在运行时，问链接交给哪一个" width="330">
+
+## 要求
+
+- macOS 12 或更新（开发和测试是在 macOS 27、Apple 芯片上做的）
+- 已安装 Claude 桌面版，在 `/Applications/Claude.app`
+- 编译需要 Rust 1.89 或更新
+
+## 安装
+
+```bash
+git clone https://github.com/hongspell/claude-profiles.git
+cd claude-profiles
+cargo build --release
+```
+
+编出来两个程序：`target/release/claude-profiles`（命令行）和 `target/release/claude-profiles-ui`（边框、菜单栏项、
+提示框）。**两个要放在同一个目录里**，比如：
+
+```bash
+mkdir -p ~/.local/bin
+cp target/release/claude-profiles target/release/claude-profiles-ui ~/.local/bin/
+```
+
+## 用法
+
+### 建一个 profile 并启动
+
+```bash
+claude-profiles profile create 工作
+```
+
+它会克隆一份 Claude（APFS 上是写时复制，几乎不占磁盘）、建好数据目录、关掉这份副本的自更新，并在
+`~/Applications/Claude Profiles/` 里生成 `工作.app`。**把这个应用拖进 Dock**，以后点它就行。
+
+也可以从命令行启动：
+
+```bash
+claude-profiles launch 工作
+```
+
+第一次启动后在里面登录这个 profile 要用的账号。名字可以用中文、字母、数字、空格。
+
+### 常用命令
+
+| 命令 | 作用 |
+|---|---|
+| `profile create <名字>` | 建一个 profile；已有同名的就补齐并重新生成包装应用 |
+| `profile list` | 列出所有 profile：副本版本、有没有数据、在不在运行 |
+| `profile show <名字>` | 看外观设置 |
+| `profile set <名字> color <#rrggbb\|名字>` | 改颜色。名字：coral indigo teal amber purple rose sky green |
+| `profile set <名字> border\|label\|menu on\|off` | 开关边框、名字标签、菜单栏项 |
+| `profile set <名字> width 1-10` | 边框粗细 |
+| `profile delete <名字> [--with-data]` | 删包装应用和副本；加 `--with-data` 连数据（登录状态）一起删 |
+| `launch <名字>` | 启动；已在运行就只切到前台 |
+| `plan <名字>` | 演练：现在启动会怎么处理（只看不做） |
+| `check` | 检查关闭自更新有没有失效、有没有该拦而没拦的副本在跑 |
+| `helper install \| uninstall \| status` | 后台助手（登录时启动，拦下不带参数启动的副本） |
+| `router install \| uninstall \| status` | 链接路由（接管 `claude://`） |
+
+改外观设置对正在运行的 profile 立即生效。
+
+### 建议装上后台助手
+
+```bash
+claude-profiles helper install
+```
+
+副本要是不带参数就被启动，会去用默认数据目录，也就是原版那个账号的数据。后台助手发现这样的进程就结束它，
+再按正确的方式重开那个 profile。它常驻内存约 2.5 MB，平时睡着不占 CPU。
+
+### 链接路由（可选）
+
+```bash
+claude-profiles router install
+```
+
+之后系统把 `claude://` 链接交给路由，由它转给正确的 Claude：
+
+- 只有一个 Claude 在运行：直接给它
+- 有好几个：弹框问，默认选最近用的那个
+- 一个都没在运行：只建了一个 profile 就启动它，建了好几个就问启动哪个
+
+Claude 每次启动都会把 `claude://` 设回它自己；经 claude-profiles 启动的，监护进程会在它起来之后替路由拿回来。
+`router uninstall` 会把链接还给装之前的处理者。如果你同时在用别的同类工具（它也会抢这个协议），请只留一个。
+
+### 重新编译之后
+
+包装应用和后台助手里各有一份程序的拷贝。更新了程序，要重新生成它们才会用上新的：
+
+```bash
+claude-profiles profile create <名字>   # 每个 profile 各跑一次，数据不受影响
+claude-profiles helper install
+claude-profiles router install          # 装了路由的话
+```
+
+### 全部卸掉
+
+```bash
+claude-profiles helper uninstall
+claude-profiles router uninstall
+claude-profiles profile delete <名字> --with-data    # 每个 profile
+```
+
+## 它怎么工作
+
+```
+Dock 里的包装应用 ──▶ 监护进程 ──▶ Claude 的副本 --user-data-dir=<这个 profile 的数据目录>
+   (点一下就退出)      │  拿锁：一个 profile 同时只有一个实例
+                       │  原版更新了就重新克隆副本
+                       │  确认数据目录真的生效，否则结束它
+                       │  Claude 自己重启时跟过去
+                       ├─▶ 界面进程：边框、名字标签、菜单栏项（单独的进程，出问题就退出，不拖累别的）
+                       └─ 等 Claude 退出，自己也退出
+```
+
+- **副本**只是为了让系统把它当成另一个应用（有自己的 Dock 图标和窗口）。隔离账号靠的是数据目录参数。
+- **监护进程和后台助手**是常驻的，所以它们所在的程序只依赖 libc，一个窗口都不建，各占约 2.5 MB 内存。
+- **边框**是另一个进程画的透明窗口。每个目标窗口只建一次，之后只移动、改大小，从不销毁重建；
+  这个进程名下的窗口数超过上限就自己退出并停用边框。睡眠、锁屏时不碰窗口。
+- **链接路由**平时不运行，系统有链接要递时才被起来，递完就退出。链接里可能有登录凭据，
+  所以日志里只记去掉了参数的样子，也只递给验过签名的 Claude。
+
+### 东西放在哪
+
+| 位置 | 内容 |
+|---|---|
+| `~/Library/Application Support/claude-profiles/profiles/<名字>/` | 这个 profile 的数据目录和设置 |
+| `~/Library/Application Support/claude-profiles/Copies.noindex/` | 各 profile 的 Claude 副本 |
+| `~/Library/Application Support/claude-profiles/logs/` | 各 profile 的日志；另有 `alerts.log`、`helper.log`、`router.log` |
+| `~/Applications/Claude Profiles/` | 包装应用和路由应用 |
+| `~/Library/LaunchAgents/local.claude-profiles.helper.plist` | 后台助手（装了才有） |
+
+位置可以用环境变量换：`CLAUDE_PROFILES_ROOT`、`CLAUDE_PROFILES_APPS`、`CLAUDE_PROFILES_ORIGINAL`（原版 Claude 的路径）。
+
+## 要知道的
+
+- **Claude Code 的配置没有分开**：各 profile 和原版共用 `~/.claude`，也就共用同一份 Claude Code 命令行凭据。
+- **钥匙串**：副本是原版的完整克隆，签名不变，所以能读写原版存在钥匙串里的条目；各账号的登录数据在各自的数据目录里。
+- **边框**：窗口在动的时候边框是收起来的，停稳才出现；最多同时给 8 个窗口画；窗口上限被触发后要重开这个 profile 才恢复。
+- **Cmd-Tab 和调度中心**里没有额外的标记，靠边框和名字标签区分。
+- 没有试过的：浅色外观、多块屏幕、macOS 26 之前的系统。
+
+## 隐私和安全
+
+- 不联网、没有遥测、没有自更新、不用 sudo、不申请辅助功能或屏幕录制之类的权限。
+- 生成的应用包用 ad-hoc 签名；副本保留原版的签名。
+- 不修改 `/Applications/Claude.app`，也不读写别的账号的数据目录。
+
+## 开发
+
+```bash
+cargo build --release
+cargo test --release                                     # 单元测试
+cargo build --release --examples                         # 假 Claude（端到端测试用）
+cargo test --release --test e2e -- --include-ignored     # 端到端测试：会真的启动进程、在屏幕上开几个窗口
+cargo clippy --release --all-targets -- -D warnings
+```
+
+端到端测试用的是一个假 Claude（`tests/support/fake_claude.rs`）和临时目录，不碰真的 Claude、
+真的数据目录，也不改 `claude://` 由谁处理。
+
+`claude-profiles probe …` 下面有一组只看不改的探测命令（进程、窗口、会话状态），排查问题时有用。
+
+代码约定：`unsafe` 只出现在 `src/ffi.rs` 和 `src/ui/`；界面只用 [objc2](https://github.com/madsmtm/objc2) 系列 crate
+直接调 AppKit；运行期代码不对系统调用的结果 `unwrap`。
+
+## 许可
+
+[MIT](LICENSE)

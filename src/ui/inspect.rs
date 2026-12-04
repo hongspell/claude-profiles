@@ -1,0 +1,313 @@
+//! 和窗口有关的探测命令：只看不改，用来查机制、给测试取证。经 `claude-profiles probe …` 转过来。
+
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use super::{demo, links, overlay, windows};
+use crate::look::{Color, Look};
+
+/// 认不出的子命令返回 `None`，由调用方打印用法。
+pub fn run(words: &[&str]) -> Option<ExitCode> {
+    Some(match words {
+        ["session"] => session(),
+        ["identity"] => identity(),
+        ["windows"] => windows(None),
+        ["windows", "front"] => front(),
+        ["windows", pid] => windows(Some(pid.parse().ok()?)),
+        ["watch-windows", secs, pids @ ..] => {
+            let pids: Option<Vec<i32>> = pids.iter().map(|pid| pid.parse().ok()).collect();
+            watch_windows(secs.parse().ok()?, &pids?)
+        }
+        ["test-window", secs, rest @ ..] => demo::run(secs.parse().ok()?, rest),
+        ["overlay", pid, secs, rest @ ..] => overlay(pid.parse().ok()?, secs.parse().ok()?, rest),
+        ["handler", scheme] => handler(scheme),
+        ["set-handler", scheme, app] => set_handler(scheme, app),
+        ["url-sink", secs] => url_sink(secs.parse().ok()?),
+        _ => return None,
+    })
+}
+
+/// 系统现在把某个协议交给谁，还有谁声明了能处理它。只读。
+fn handler(scheme: &str) -> ExitCode {
+    match links::handler_of(scheme) {
+        Some(app) => println!("handler {}", app.display()),
+        None => println!("handler -"),
+    }
+    for app in links::candidates_for(scheme) {
+        println!("candidate {}", app.display());
+    }
+    ExitCode::SUCCESS
+}
+
+/// 改系统的设置：以后把某个协议交给这个应用。只该拿测试用的协议名来试。
+fn set_handler(scheme: &str, app: &str) -> ExitCode {
+    match links::set_handler(std::path::Path::new(app), scheme, Duration::from_secs(5)) {
+        Ok(()) => {
+            println!("ok");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("没改成：{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// 起一个什么都不显示的应用，把系统递来的链接一行一个打印出来，到时限退出。
+fn url_sink(secs: u64) -> ExitCode {
+    use objc2_app_kit::NSApplicationActivationPolicy;
+    let Some((mtm, app)) = super::start(NSApplicationActivationPolicy::Accessory) else {
+        return ExitCode::FAILURE;
+    };
+    println!("pid {}", std::process::id());
+    let _inbox = links::listen(mtm, &app, |urls| {
+        for url in urls {
+            println!("url {url}");
+        }
+    });
+    let _ = super::after(secs as f64, || std::process::exit(0));
+    app.run();
+    ExitCode::SUCCESS
+}
+
+/// 窗口服务器眼里的窗口：某个进程的全部窗口（别的空间里的、最小化的也算），或者不给 pid 时每个进程各有几个。
+/// 每个窗口一行，字段之间用空格隔开，测试脚本直接按这个格式读。
+fn windows(pid: Option<i32>) -> ExitCode {
+    let Some(all) = windows::all() else {
+        eprintln!("拿不到窗口列表（没有图形会话？）");
+        return ExitCode::FAILURE;
+    };
+    // 屏幕上那些窗口从前到后的次序：数字越小越靠前。
+    let order: Vec<u32> = windows::on_screen()
+        .unwrap_or_default()
+        .iter()
+        .map(|window| window.id)
+        .collect();
+    match pid {
+        Some(pid) => {
+            let mine: Vec<_> = all.iter().filter(|window| window.pid == pid).collect();
+            for window in &mine {
+                let depth = order
+                    .iter()
+                    .position(|&id| id == window.id)
+                    .map_or_else(|| "-".to_owned(), |depth| depth.to_string());
+                println!(
+                    "window id={} layer={} x={} y={} w={} h={} alpha={} onscreen={} depth={depth}",
+                    window.id,
+                    window.layer,
+                    window.bounds.x,
+                    window.bounds.y,
+                    window.bounds.w,
+                    window.bounds.h,
+                    window.alpha,
+                    u8::from(window.on_screen),
+                );
+            }
+            println!(
+                "pid {pid}：窗口 {} 个，其中在屏幕上 {} 个；全系统 {} 个",
+                mine.len(),
+                mine.iter().filter(|window| window.on_screen).count(),
+                all.len()
+            );
+        }
+        None => {
+            let mut owners: Vec<(i32, &str, usize, usize)> = Vec::new();
+            for window in &all {
+                match owners.iter_mut().find(|owner| owner.0 == window.pid) {
+                    Some(owner) => {
+                        owner.2 += 1;
+                        owner.3 += usize::from(window.on_screen);
+                    }
+                    None => {
+                        owners.push((window.pid, &window.owner, 1, usize::from(window.on_screen)))
+                    }
+                }
+            }
+            owners.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+            for (pid, owner, total, shown) in &owners {
+                println!("pid {pid} {owner}：窗口 {total} 个，其中在屏幕上 {shown} 个");
+            }
+            println!("全系统窗口 {} 个，在屏幕上 {} 个", all.len(), order.len());
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn describe(window: &windows::WindowInfo) -> String {
+    format!(
+        "id={} pid={} owner={:?} layer={} x={} y={} w={} h={} alpha={}",
+        window.id,
+        window.pid,
+        window.owner,
+        window.layer,
+        window.bounds.x,
+        window.bounds.y,
+        window.bounds.w,
+        window.bounds.h,
+        window.alpha
+    )
+}
+
+/// 此刻屏幕上的窗口，从最前面到最后面，每个一行。
+fn front() -> ExitCode {
+    let Some(shown) = windows::on_screen() else {
+        eprintln!("拿不到窗口列表（没有图形会话？）");
+        return ExitCode::FAILURE;
+    };
+    for (depth, window) in shown.iter().enumerate() {
+        println!("depth={depth} {}", describe(window));
+    }
+    println!("在屏幕上的窗口 {} 个", shown.len());
+    ExitCode::SUCCESS
+}
+
+/// 盯着屏幕上的窗口看一阵：有变化（多了、少了、动了、次序变了）就打印一次。
+/// 给了 pid 就只看这些进程的窗口，外加 Dock 的（调度中心是它画的）；不给就全看。
+fn watch_windows(secs: u64, pids: &[i32]) -> ExitCode {
+    let started = Instant::now();
+    let mut before: Vec<String> = Vec::new();
+    let mut samples = 0u32;
+    let mut spent = Duration::ZERO;
+    while started.elapsed() < Duration::from_secs(secs) {
+        let asked = Instant::now();
+        let Some(shown) = windows::on_screen() else {
+            eprintln!("拿不到窗口列表（没有图形会话？）");
+            return ExitCode::FAILURE;
+        };
+        spent += asked.elapsed();
+        samples += 1;
+        let now: Vec<String> = shown
+            .iter()
+            .enumerate()
+            .filter(|(_, window)| {
+                pids.is_empty() || pids.contains(&window.pid) || window.owner == "Dock"
+            })
+            .map(|(depth, window)| format!("depth={depth} {}", describe(window)))
+            .collect();
+        if now != before {
+            println!(
+                "--- {} 毫秒：屏幕上共 {} 个窗口",
+                started.elapsed().as_millis(),
+                shown.len()
+            );
+            for line in &now {
+                println!("{line}");
+            }
+            before = now;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    println!(
+        "结束：取了 {samples} 次窗口列表，平均每次 {} 微秒",
+        spent.as_micros() / u128::from(samples.max(1))
+    );
+    ExitCode::SUCCESS
+}
+
+/// 给任意一个进程的窗口开叠加层（边框和名字标签），日志打在标准输出上。试验和测试用，到点自己结束。
+/// 选项：`name=` `color=` `width=` `border=on|off` `label=on|off`，
+/// 以及试验用的 `behavior=<数>`、测试钩子 `pause=<何时>:<多久>`、`leak=<何时>:<几个>`（毫秒）、
+/// `deaf=on`（不理会锁屏和睡眠：测试可能正好在锁着屏的时候跑）。
+fn overlay(pid: i32, secs: u64, options: &[&str]) -> ExitCode {
+    let mut name = "探测".to_owned();
+    let mut look = Look::with_color(Color::rgb(0xe8, 0x73, 0x5a));
+    // 探测多半是看边框的：菜单栏项要了才放（`menu=on`）。
+    look.menu = false;
+    let mut behavior = None;
+    let mut borders = true;
+    let mut hooks = overlay::Hooks::default();
+    let pair = |text: &str| -> Option<(u64, u64)> {
+        let (a, b) = text.split_once(':')?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    };
+    for option in options {
+        let Some((key, value)) = option.split_once('=') else {
+            eprintln!("看不懂 {option:?}：选项要写成 键=值");
+            return ExitCode::from(2);
+        };
+        let done = match key {
+            "name" => {
+                name = value.to_owned();
+                Ok(())
+            }
+            "behavior" => {
+                let digits = value.trim_start_matches("0x");
+                let radix = if digits.len() == value.len() { 10 } else { 16 };
+                usize::from_str_radix(digits, radix)
+                    .map(|bits| behavior = Some(bits))
+                    .map_err(|_| format!("behavior 要是一个数，不是 {value:?}"))
+            }
+            "pause" => pair(value)
+                .map(|at| hooks.pause = Some(at))
+                .ok_or_else(|| format!("pause 要写成 何时:多久，不是 {value:?}")),
+            "deaf" => match value {
+                "on" => {
+                    hooks.deaf = true;
+                    Ok(())
+                }
+                "off" => Ok(()),
+                _ => Err(format!("deaf 只能是 on 或 off，不是 {value:?}")),
+            },
+            "allowed" => match value {
+                "on" => Ok(()),
+                "off" => {
+                    borders = false;
+                    Ok(())
+                }
+                _ => Err(format!("allowed 只能是 on 或 off，不是 {value:?}")),
+            },
+            "leak" => pair(value)
+                .map(|(at, count)| hooks.leak = Some((at, count as usize)))
+                .ok_or_else(|| format!("leak 要写成 何时:几个，不是 {value:?}")),
+            _ => look.set(key, value),
+        };
+        if let Err(why) = done {
+            eprintln!("{why}");
+            return ExitCode::from(2);
+        }
+    }
+    overlay::run(overlay::Config {
+        pid,
+        name,
+        look,
+        profile: None,
+        places: None,
+        sources: None,
+        parent: None,
+        hangup: false,
+        lifetime: Some(secs),
+        sink: overlay::Sink::Stdout,
+        verbose: true,
+        behavior,
+        borders,
+        hooks,
+    })
+}
+
+/// 系统认为这个可执行文件的应用标识是什么。
+fn identity() -> ExitCode {
+    match super::identifier() {
+        Some(id) => println!("identifier={id}"),
+        None => println!("identifier=（没有）"),
+    }
+    ExitCode::SUCCESS
+}
+
+/// 直接问系统此刻的状态：会话在不在前台、屏幕锁没锁、主屏是不是灭着。
+fn session() -> ExitCode {
+    match windows::session() {
+        Some(state) => {
+            println!(
+                "on_console={} locked={} display_asleep={}",
+                u8::from(state.on_console),
+                u8::from(state.locked),
+                u8::from(state.display_asleep)
+            );
+            ExitCode::SUCCESS
+        }
+        None => {
+            eprintln!("问不到会话状态（没有图形会话？）");
+            ExitCode::FAILURE
+        }
+    }
+}

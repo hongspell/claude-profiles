@@ -1,0 +1,5 @@
+/target
+/probe-out
+.DS_Store
+.claude/
+CLAUDE.local.md
