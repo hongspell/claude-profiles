@@ -2493,3 +2493,62 @@ fn the_system_hands_links_to_the_router_and_the_guard_takes_them_back() {
     });
     world.assert_nothing_running();
 }
+
+/// 弹出真的选择框，走按钮自己的点击动作：按钮次序（默认的排第一）、下拉列表的下标、取消，都要对得上。
+#[test]
+#[ignore]
+fn the_real_chooser_delivers_what_was_pressed() {
+    let world = World::new("press");
+    world.accept_urls();
+    let names = ["甲", "乙", "丙", "丁"];
+    for name in names {
+        world.must(&["profile", "create", name]);
+        world.plain_look(name);
+    }
+    let pressed = |label: &str, url: &str| {
+        let answer = format!("press:{label}");
+        world.cli_with(
+            &["route", url],
+            &[
+                ("CLAUDE_PROFILES_SCHEME", "cp-e2e"),
+                ("CLAUDE_PROFILES_ROUTE_ANSWER", &answer),
+                ("CLAUDE_PROFILES_ALERT_SECS", "8"),
+            ],
+        )
+    };
+
+    // 两个在跑：一人一个按钮。两个都按一遍，其中必有一个不是默认的。
+    world.launch_and_confirm("甲", &[]);
+    world.launch_and_confirm("乙", &[]);
+    assert!(pressed("甲", "cp-e2e://b1").ok);
+    assert!(pressed("乙", "cp-e2e://b2").ok);
+    assert!(!pressed("取消", "cp-e2e://b3").ok);
+    wait_until("按钮选的都送到", Duration::from_secs(5), || {
+        world.urls("甲") == ["cp-e2e://b1"] && world.urls("乙") == ["cp-e2e://b2"]
+    });
+
+    // 四个在跑：下拉列表加“打开”。
+    world.launch_and_confirm("丙", &[]);
+    world.launch_and_confirm("丁", &[]);
+    for (name, url) in [
+        ("丁", "cp-e2e://p1"),
+        ("甲", "cp-e2e://p2"),
+        ("丙", "cp-e2e://p3"),
+    ] {
+        let ran = pressed(name, url);
+        assert!(ran.ok, "{name}: {ran:?}");
+    }
+    assert!(!pressed("取消", "cp-e2e://p4").ok);
+    wait_until("列表选的都送到", Duration::from_secs(5), || {
+        world.urls("甲") == ["cp-e2e://b1", "cp-e2e://p2"]
+            && world.urls("乙") == ["cp-e2e://b2"]
+            && world.urls("丙") == ["cp-e2e://p3"]
+            && world.urls("丁") == ["cp-e2e://p1"]
+    });
+    assert_eq!(
+        world.router_log().matches("没有选").count(),
+        2,
+        "{}",
+        world.router_log()
+    );
+}

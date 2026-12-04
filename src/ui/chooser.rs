@@ -15,6 +15,8 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 /// 一人一个按钮最多到几个去处。
 const BUTTONS_UP_TO: usize = 3;
 const ESCAPE: &str = "\u{1b}";
+/// 测试替人按按钮之前等多久：等框真的进了模态循环。
+const PRESS_AFTER_SECS: f64 = 0.4;
 
 /// 人是怎么答的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +31,8 @@ pub enum Picked {
 /// 弹出来问，等人答了才返回。`default` 是默认选中的那个。
 ///
 /// `auto_close` 是测试用的：过这么多秒自己关掉。
+/// `press` 也是测试用的：框出来之后替人按下标题是它的那个按钮（去处多到用下拉列表时，是先在列表里选中它再按“打开”）。
+/// 走的是按钮自己的点击动作，所以按钮次序、列表下标和返回值之间的对应关系都被走到了。
 pub fn ask(
     app: &Retained<NSApplication>,
     title: &str,
@@ -36,6 +40,7 @@ pub fn ask(
     options: &[String],
     default: usize,
     auto_close: Option<u64>,
+    press: Option<&str>,
 ) -> Picked {
     let mtm = app.mtm();
     let default = default.min(options.len().saturating_sub(1));
@@ -79,6 +84,30 @@ pub fn ask(
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(secs + 3));
             std::process::exit(1);
+        });
+    }
+
+    if let Some(wanted) = press {
+        let wanted = NSString::from_str(wanted);
+        let buttons = alert.buttons();
+        let list = popup.clone();
+        let _ = super::after(PRESS_AFTER_SECS, move || {
+            if let Some(button) = buttons
+                .iter()
+                .find(|button| button.title().isEqualToString(&wanted))
+            {
+                // SAFETY：在主线程上，发送者传空是允许的。
+                unsafe { button.performClick(None) };
+            } else if let (Some(list), Some(open)) = (&list, buttons.iter().next()) {
+                list.selectItemWithTitle(&wanted);
+                if list
+                    .titleOfSelectedItem()
+                    .is_some_and(|title| title.isEqualToString(&wanted))
+                {
+                    // SAFETY：同上。
+                    unsafe { open.performClick(None) };
+                }
+            }
         });
     }
 

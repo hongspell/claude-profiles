@@ -33,6 +33,8 @@ const START_LIMIT: Duration = Duration::from_secs(90);
 /// 它出现之后再等这么久才递：让它把收链接的那一套装好，也让监护进程来得及确认它用对了数据目录。
 const START_SETTLE: Duration = Duration::from_millis(1500);
 const POLL: Duration = Duration::from_millis(200);
+/// 测试答案的前缀：后面是要在真的选择框里按下的按钮（或列表项）的标题。
+const PRESS_PREFIX: &str = "press:";
 
 pub struct Config {
     pub conf: Conf,
@@ -210,7 +212,13 @@ impl Forwarder {
     }
 
     fn ask(&self, shown: &str, dests: &[Dest], default: usize) -> Option<usize> {
-        if let Some(answer) = &self.config.answer {
+        // 测试的两种答法：直接给出去处的名字（不弹框），或者 `press:<标题>`（弹出真的框，替人按那个按钮）。
+        let press = self
+            .config
+            .answer
+            .as_deref()
+            .and_then(|answer| answer.strip_prefix(PRESS_PREFIX));
+        if let (Some(answer), None) = (&self.config.answer, press) {
             return dests.iter().position(|dest| &dest.label == answer);
         }
         let options: Vec<String> = dests.iter().map(|dest| dest.label.clone()).collect();
@@ -227,6 +235,7 @@ impl Forwarder {
             &options,
             default,
             self.config.auto_close,
+            press,
         ) {
             Picked::Option(index) => Some(index),
             Picked::Cancelled | Picked::TimedOut => None,
