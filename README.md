@@ -1,11 +1,16 @@
 # claude-profiles
 
-在一台 Mac 上同时用多个账号的 Claude 桌面版：每个账号一个 **profile**，各有自己的登录状态、自己的 Dock 图标、
-自己颜色的窗口边框。纯 Rust，不联网，不要 sudo，不要任何隐私权限。
+**Claude 桌面版多账号 / 多开启动器（macOS）** · Multiple Claude Desktop accounts on one Mac
 
-> Run several Claude desktop accounts side by side on one Mac. Each profile gets its own data directory,
-> Dock icon and coloured window border. Pure Rust, no network access, no sudo, no privacy permissions.
-> The CLI and its messages are in Chinese.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platform: macOS 12+](https://img.shields.io/badge/platform-macOS%2012%2B-lightgrey.svg)
+![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)
+
+[中文](#它做什么) · [English](#english)
+
+在一台 Mac 上同时登录、同时运行多个账号的 Claude 桌面版（比如个人账号和工作账号），不用来回退出登录。
+每个账号一个 **profile**，各有自己的登录状态、自己的 Dock 图标、自己颜色的窗口边框。
+纯 Rust，不联网，不要 sudo，不要任何隐私权限。
 
 **非官方项目，与 Anthropic 无关。** 它不修改 Claude 应用本身，只是带着不同的数据目录参数去启动它的副本。
 
@@ -189,6 +194,49 @@ cargo clippy --release --all-targets -- -D warnings
 
 代码约定：`unsafe` 只出现在 `src/ffi.rs` 和 `src/ui/`；界面只用 [objc2](https://github.com/madsmtm/objc2) 系列 crate
 直接调 AppKit；运行期代码不对系统调用的结果 `unwrap`。
+
+## English
+
+**claude-profiles** lets you stay signed in to several Claude Desktop accounts at once on one Mac — for example a
+personal and a work account — and run them side by side instead of signing out and back in. It is a small,
+dependency-light multi-account launcher and profile switcher written in Rust.
+
+**Unofficial; not affiliated with Anthropic.** It never modifies the Claude app: it launches copies of it with a
+separate `--user-data-dir` per profile. The command-line interface and its messages are in Chinese.
+
+### Features
+
+- **Isolated accounts** – every profile has its own data directory, so sign-ins never mix.
+- **One Dock icon per profile** – a tiny wrapper app you drag into the Dock; clicking it starts the profile or brings it to the front.
+- **Tell windows apart** – a coloured window border, a name tag on the border and a menu bar badge per profile (each can be turned off).
+- **No wrong-account launches** – after start-up it verifies that Claude really uses the profile's data directory;
+  an optional background helper stops copies that were started without the argument (e.g. restored at login) and reopens them correctly.
+- **Follows upstream updates** – self-update is disabled in the copies; when the original Claude is updated, the copy is re-cloned on the next launch.
+- **Link routing (optional)** – takes over `claude://` links (such as sign-in callbacks) and hands them to the right running instance, asking when there are several.
+- **Private by construction** – no network access, no telemetry, no sudo, no Accessibility or Screen Recording permission.
+
+### Quick start
+
+```bash
+git clone https://github.com/hongspell/claude-profiles.git
+cd claude-profiles
+cargo build --release
+mkdir -p ~/.local/bin
+cp target/release/claude-profiles target/release/claude-profiles-ui ~/.local/bin/   # keep both in the same directory
+claude-profiles profile create work      # clones Claude (copy-on-write) and creates "work.app"
+claude-profiles launch work              # or drag ~/Applications/Claude Profiles/work.app into the Dock
+claude-profiles helper install           # recommended: background helper
+claude-profiles router install           # optional: claude:// link routing
+```
+
+Requires macOS 12 or later, Claude Desktop in `/Applications/Claude.app`, and Rust 1.89+ to build.
+See the command table above for everything else (`profile list | show | set | delete`, `plan`, `check`).
+
+### Good to know
+
+- Claude Code settings in `~/.claude` are shared by all profiles and the original app.
+- Copies keep the original code signature, so they can read the original app's keychain items.
+- Not tested: light appearance, multiple displays, macOS versions before 26.
 
 ## 许可
 
