@@ -22,11 +22,9 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceCustomization,
     NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy,
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezierPath, NSButton, NSColor,
-    NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem, NSResponder,
-    NSRunningApplication, NSScrollView, NSSlider, NSTextField, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowStyleMask,
-    NSWindowTitleVisibility,
+    NSBackingStoreType, NSBezierPath, NSButton, NSControlStateValueOn, NSEvent,
+    NSEventModifierFlags, NSGraphicsContext, NSMenu, NSMenuItem, NSResponder, NSRunningApplication,
+    NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSRect, NSSize, NSString};
 
@@ -41,42 +39,61 @@ use crate::tools;
 use crate::usage::Usage;
 use crate::wrapper;
 
-const WIDTH: f64 = 860.0;
-const HEIGHT: f64 = 640.0;
+const WIDTH: f64 = 880.0;
+const HEIGHT: f64 = 552.0;
 /// 左边列表那一栏的宽度。
-const SIDE: f64 = 220.0;
+const SIDE: f64 = 216.0;
 /// 右边详情的左右边界。
-const LEFT: f64 = SIDE + 40.0;
-const RIGHT: f64 = WIDTH - 40.0;
+const LEFT: f64 = SIDE + 32.0;
+const RIGHT: f64 = WIDTH - 32.0;
 /// 列表的第一行从哪开始。上面留给标题栏（标题栏是透明的，窗口内容一直铺到顶）和“Profiles”这个小标题。
-const ROW_TOP: f64 = 80.0;
-const ROW_STEP: f64 = 40.0;
-/// 列表到哪为止（下面是版本号，和点开才有的半透明程度滑块）。行多了在这块地方里滚。
-const LIST_BOTTOM: f64 = HEIGHT - 74.0;
-// 不滚也放得下十行。
-const _: () = assert!(LIST_BOTTOM - (ROW_TOP - 4.0) >= 10.0 * ROW_STEP);
+const ROW_TOP: f64 = 76.0;
+const ROW_STEP: f64 = 38.0;
+/// 列表到哪为止（下面是版本号）。行多了在这块地方里滚。
+const LIST_BOTTOM: f64 = HEIGHT - 44.0;
+// 不滚也放得下十行，外加“新建”那一行。
+const _: () = assert!(LIST_BOTTOM - (ROW_TOP - 2.0) >= 11.0 * ROW_STEP);
 /// 键盘上的上、下方向键。
 const KEY_DOWN: u16 = 125;
 const KEY_UP: u16 = 126;
 const KEY_ESCAPE: u16 = 53;
-/// 详情是一行一行的，行与行之间一道细线，没有框。从哪开始、每行多高、一共几行。
-const INFO_TOP: f64 = 150.0;
-const INFO_STEP: f64 = 40.0;
-const INFO_LINES: usize = 9;
+/// 头：头像、名字、状态，右边是按钮。
+const HEAD_Y: f64 = 30.0;
+const AVATAR: f64 = 44.0;
+const BUTTON: f64 = 32.0;
+/// 两张并排的用量卡片。
+const USAGE_Y: f64 = 98.0;
+const USAGE_H: f64 = 118.0;
+const CARD_GAP: f64 = 14.0;
+const CARD_RADIUS: f64 = 16.0;
+/// 卡片里面四周留多少。
+const PAD: f64 = 16.0;
+/// 用量底下那一排刻度有多少格。
+const TICKS: usize = 30;
+/// 换了一个 profile 看的时候，用量的数从零数上去用多久。
+const COUNT_SECS: f64 = 0.62;
+/// 设置卡片：一行一行的，行与行之间一道细线；右边是一小块预览。
+const SET_Y: f64 = USAGE_Y + USAGE_H + 18.0;
+const SET_STEP: f64 = 44.0;
+const SET_LINES: usize = 4;
+const SET_H: f64 = 8.0 + SET_STEP * SET_LINES as f64;
 /// 各是第几行。
 const LINE_COLOR: usize = 0;
 const LINE_SHOW: usize = 1;
-const LINE_FIVE_HOUR: usize = 2;
-const LINE_WEEKLY: usize = 3;
-const LINE_FOLDER: usize = 5;
-const LINE_SHORTCUT: usize = 7;
-/// 用量那两行的进度条有多长。
-const METER: f64 = 150.0;
-/// 最底下那一排按钮的位置。
-const BAR_Y: f64 = HEIGHT - 70.0;
-const VALUE: f64 = LEFT + 150.0;
-const SWATCH: f64 = 20.0;
-const SWATCH_STEP: f64 = 31.0;
+const LINE_SHORTCUT: usize = 2;
+const LINE_FOLDER: usize = 3;
+const SET_LABELS: [&str; SET_LINES] = ["Color", "Show", "Shortcut", "Data"];
+/// 每行的值从哪开始，行到哪为止（再往右是预览）。
+const VALUE: f64 = LEFT + PAD + 74.0;
+const PREVIEW_W: f64 = 164.0;
+const PREVIEW_H: f64 = 112.0;
+const SET_RIGHT: f64 = RIGHT - PAD - PREVIEW_W - 20.0;
+const SWATCH: f64 = 18.0;
+const SWATCH_STEP: f64 = 28.0;
+/// 小胶囊按钮（Record、Reveal、Delete）的高度。
+const PILL: f64 = 24.0;
+/// 最底下那一行：左边是版本和大小，右边是删除。
+const FOOT_Y: f64 = HEIGHT - 22.0 - PILL;
 /// 大小多久重数一次。
 const SIZE_SECS: u64 = 120;
 /// 多久重读一次磁盘和进程表、看一次交出去的命令做完没有。
@@ -110,8 +127,6 @@ struct Model {
     selected: usize,
     /// 正在做的事（“Creating…”），没有就是空的。
     note: String,
-    /// 表面那层颜色有多不透明。
-    opacity: f64,
     /// 正在等人按下要当快捷键的那组键。
     recording: bool,
 }
@@ -139,33 +154,70 @@ enum Act {
     Record,
     /// 录的时候按下了一组键。按的是 Esc 就是 `None`：不录了。
     Keys(Option<Shortcut>),
-    /// 点了“Translucency”：把滑块亮出来，或者收回去。
-    Tune,
-    /// 拖了半透明程度的滑块。
-    Opacity,
 }
 
 /// 第几行在列表（能滚的那块内容）里的位置。
 fn row_rect(index: usize) -> NSRect {
     rect(
-        10.0,
-        4.0 + (index as f64) * ROW_STEP,
-        SIDE - 20.0,
-        ROW_STEP - 4.0,
+        8.0,
+        2.0 + (index as f64) * ROW_STEP,
+        SIDE - 16.0,
+        ROW_STEP - 2.0,
     )
 }
 
-/// 第几行的上沿。
-fn info_y(line: usize) -> f64 {
-    INFO_TOP + (line as f64) * INFO_STEP
+/// 设置卡片里第几行的上沿。
+fn set_y(line: usize) -> f64 {
+    SET_Y + 4.0 + (line as f64) * SET_STEP
 }
 
 fn swatch_rect(index: usize) -> NSRect {
     rect(
         VALUE + (index as f64) * SWATCH_STEP,
-        info_y(LINE_COLOR) + (INFO_STEP - SWATCH) / 2.0,
+        set_y(LINE_COLOR) + (SET_STEP - SWATCH) / 2.0,
         SWATCH,
         SWATCH,
+    )
+}
+
+/// 第几张用量卡片。
+fn usage_rect(index: usize) -> NSRect {
+    let wide = (RIGHT - LEFT - CARD_GAP) / 2.0;
+    rect(
+        LEFT + (index as f64) * (wide + CARD_GAP),
+        USAGE_Y,
+        wide,
+        USAGE_H,
+    )
+}
+
+/// 设置卡片右边那块预览。
+fn preview_rect() -> NSRect {
+    rect(
+        RIGHT - PAD - PREVIEW_W,
+        SET_Y + (SET_H - PREVIEW_H) / 2.0,
+        PREVIEW_W,
+        PREVIEW_H,
+    )
+}
+
+/// 小胶囊按钮写着这几个字的话有多宽。
+fn pill_wide(title: &str) -> f64 {
+    theme::measure(title, &theme::font(12.0, Weight::Medium, false))
+        .width
+        .ceil()
+        + 22.0
+}
+
+/// 头右边的两个按钮各在哪：大按钮靠右，字多长它多宽；“Quit”挨在它左边。
+fn head_frames(title: &str) -> (NSRect, NSRect) {
+    let text = theme::measure(title, &theme::font(13.0, Weight::Medium, false)).width;
+    // 两边各 14，字和箭头之间 7，箭头 9。
+    let wide = (text + 44.0).ceil();
+    let y = HEAD_Y + (AVATAR + 4.0 - BUTTON) / 2.0;
+    (
+        rect(RIGHT - wide, y, wide, BUTTON),
+        rect(RIGHT - wide - 8.0 - 58.0, y, 58.0, BUTTON),
     )
 }
 
@@ -204,23 +256,39 @@ fn now_ms() -> u64 {
         })
 }
 
-/// 详情里那几行的标签和值。
-/// 快捷键那一行写什么。
+/// 快捷键那一行写什么（念给读屏的人听的；画的时候是一颗颗键帽）。
 fn shortcut_text(shortcut: Option<Shortcut>, recording: bool) -> String {
     match (recording, shortcut) {
-        (true, _) => "Press the keys now  ·  Esc cancels".to_owned(),
+        (true, _) => RECORDING.to_owned(),
         (false, Some(keys)) => format!("{}  ·  brings it to the front", keys.symbols()),
         (false, None) => "None".to_owned(),
     }
 }
 
-/// 快捷键那一行右边的链接叫什么。
+const RECORDING: &str = "Press a key combination…";
+
+/// 快捷键那一行右边的小按钮叫什么。
 fn record_title(shortcut: Option<Shortcut>, recording: bool) -> &'static str {
     match (recording, shortcut) {
         (true, _) => "Cancel",
         (false, Some(_)) => "Clear",
-        (false, None) => "Record…",
+        (false, None) => "Record",
     }
+}
+
+/// 一组快捷键拆成一颗颗键帽：修饰键各一颗，剩下的是那个键自己。
+fn keycaps(keys: Shortcut) -> Vec<String> {
+    let mut caps = Vec::new();
+    let mut key = String::new();
+    for sign in keys.symbols().chars() {
+        if "⌃⌥⇧⌘".contains(sign) {
+            caps.push(sign.to_string());
+        } else {
+            key.push(sign);
+        }
+    }
+    caps.push(key);
+    caps
 }
 
 /// 一次按键算不算一组快捷键：是哪个键，带着哪几个修饰键。
@@ -234,44 +302,26 @@ fn keys_of(code: u16, flags: NSEventModifierFlags) -> Shortcut {
     }
 }
 
-fn info_lines(entry: &Entry, recording: bool) -> [(&'static str, String); INFO_LINES] {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let now = now_ms();
-    let usage = entry.usage;
+/// 两张用量卡片各自的标题和百分数。
+fn usage_cards(entry: &Entry) -> [(&'static str, Option<u8>); 2] {
     [
-        ("Color", String::new()),
-        ("Show", String::new()),
         (
             "5-hour limit",
-            usage_text(usage.and_then(|usage| usage.five_hour), usage, now),
+            entry.usage.and_then(|usage| usage.five_hour),
         ),
-        (
-            "Weekly limit",
-            usage_text(usage.and_then(|usage| usage.weekly), usage, now),
-        ),
-        ("Claude", entry.version.clone()),
-        (
-            "Data folder",
-            middle(&homely(&entry.folder, home.as_deref()), 34),
-        ),
-        ("Size", entry.size.clone()),
-        ("Shortcut", shortcut_text(entry.look.shortcut, recording)),
-        (
-            "Claude Code",
-            "Shared with your regular Claude Code".to_owned(),
-        ),
+        ("Weekly limit", entry.usage.and_then(|usage| usage.weekly)),
     ]
 }
 
-/// 用量那两行里，进度条要画多满（0 到 1）。没有数就不画。
-fn meter(entry: &Entry, line: usize) -> Option<f64> {
-    let usage = entry.usage?;
-    let percent = match line {
-        LINE_FIVE_HOUR => usage.five_hour,
-        LINE_WEEKLY => usage.weekly,
-        _ => None,
-    }?;
-    Some(f64::from(percent) / 100.0)
+/// 百分之这么多，要亮几格刻度。有一点用量就至少亮一格。
+fn lit(percent: u8) -> usize {
+    let percent = usize::from(percent.min(100));
+    ((percent * TICKS + 50) / 100).max(usize::from(percent > 0))
+}
+
+/// 最底下那行小字：副本的版本、占了多少地方、哪天建的。
+fn footer_text(entry: &Entry) -> String {
+    format!("Claude {} · {}", entry.version, entry.size).replace("  ·  ", " · ")
 }
 
 const EMPTY_TITLE: &str = "No profiles yet";
@@ -285,50 +335,66 @@ fn spoken(model: &Model) -> Vec<(String, NSRect)> {
     let mut said = vec![
         (
             "Profiles".to_owned(),
-            rect(22.0, ROW_TOP - 30.0, 120.0, 18.0),
+            rect(20.0, ROW_TOP - 30.0, 120.0, 18.0),
         ),
         (
             format!("Version {}", env!("CARGO_PKG_VERSION")),
-            rect(22.0, HEIGHT - 34.0, 80.0, 16.0),
+            rect(20.0, HEIGHT - 32.0, 80.0, 16.0),
         ),
     ];
     let wide = RIGHT - LEFT;
+    let note = (!model.note.is_empty())
+        .then(|| (model.note.clone(), rect(LEFT, FOOT_Y - 26.0, wide, 18.0)));
     let Some(entry) = model.entries.get(model.selected) else {
-        said.push((EMPTY_TITLE.to_owned(), rect(LEFT, 226.0, wide, 38.0)));
+        said.push((EMPTY_TITLE.to_owned(), rect(LEFT, 196.0, wide, 30.0)));
         for (index, line) in EMPTY_LINES.iter().enumerate() {
             said.push((
                 (*line).to_owned(),
-                rect(LEFT, 274.0 + (index as f64) * 21.0, wide, 20.0),
+                rect(LEFT, 236.0 + (index as f64) * 21.0, wide, 20.0),
             ));
         }
-        if !model.note.is_empty() {
-            said.push((model.note.clone(), rect(LEFT, BAR_Y - 28.0, wide, 18.0)));
-        }
+        said.extend(note);
         return said;
     };
     said.push((
         entry.name.clone(),
-        rect(LEFT + 70.0, 60.0, wide - 200.0, 38.0),
+        rect(LEFT + 58.0, HEAD_Y - 3.0, wide - 260.0, 30.0),
     ));
     said.push((
         status_text(entry.running).replace("  ·  ", ", "),
-        rect(LEFT + 70.0, 98.0, wide - 70.0, 18.0),
+        rect(LEFT + 58.0, HEAD_Y + 31.0, 240.0, 20.0),
     ));
-    for (index, (label, value)) in info_lines(entry, model.recording).iter().enumerate() {
-        let text = if value.is_empty() {
-            (*label).to_owned()
-        } else if index == LINE_FOLDER {
-            // 数据目录念全的，不念中间省掉的那种。
-            format!("{label}: {}", entry.folder.display())
-        } else {
-            format!("{label}: {}", value.replace("  ·  ", ", "))
-        };
-        let width = if value.is_empty() { 120.0 } else { wide };
-        said.push((text, rect(LEFT, info_y(index) + 10.0, width, 22.0)));
+    let now = now_ms();
+    for (index, (label, percent)) in usage_cards(entry).into_iter().enumerate() {
+        let value = usage_text(percent, entry.usage, now).replace("  ·  ", ", ");
+        said.push((format!("{label}: {value}"), usage_rect(index)));
     }
-    if !model.note.is_empty() {
-        said.push((model.note.clone(), rect(LEFT, BAR_Y - 28.0, wide, 18.0)));
-    }
+    let line = |line: usize, width: f64| rect(LEFT + PAD, set_y(line) + 12.0, width, 20.0);
+    said.push(("Color".to_owned(), line(LINE_COLOR, 70.0)));
+    said.push(("Show".to_owned(), line(LINE_SHOW, 70.0)));
+    let across = SET_RIGHT - LEFT - PAD;
+    said.push((
+        format!(
+            "Shortcut: {}",
+            shortcut_text(entry.look.shortcut, model.recording).replace("  ·  ", ", ")
+        ),
+        line(LINE_SHORTCUT, across),
+    ));
+    // 数据目录念全的，不念中间省掉的那种。
+    said.push((
+        format!("Data folder: {}", entry.folder.display()),
+        line(LINE_FOLDER, across),
+    ));
+    let half = (wide - 160.0) / 2.0;
+    said.push((
+        format!("Claude: {}", entry.version),
+        rect(LEFT, FOOT_Y + 4.0, half, 16.0),
+    ));
+    said.push((
+        format!("Size: {}", entry.size.replace("  ·  ", ", ")),
+        rect(LEFT + half, FOOT_Y + 4.0, half, 16.0),
+    ));
+    said.extend(note);
     said
 }
 
@@ -359,10 +425,10 @@ fn name_problem(error: NameError) -> String {
 fn version_text(copy: &Bundle, original: &Bundle) -> String {
     match (copy, original) {
         (Bundle::Present(copy), Bundle::Present(original)) if copy < original => {
-            format!("{copy}  →  {original} the next time it opens")
+            format!("{copy} → {original} on next open")
         }
         (Bundle::Present(copy), _) => copy.to_string(),
-        (Bundle::Missing, _) => "No copy yet — it is cloned when the profile opens".to_owned(),
+        (Bundle::Missing, _) => "not cloned yet".to_owned(),
         (Bundle::Unreadable, _) => "Unknown".to_owned(),
     }
 }
@@ -440,8 +506,8 @@ define_class!(
             }
             let mut slab = row_rect(0);
             slab.origin.y = ivars.mark.value();
-            Theme::of(self, 1.0).selected().setFill();
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(slab, 9.0, 9.0).fill();
+            Theme::of(self).selected().setFill();
+            theme::rounded(slab, slab.size.height / 2.0).fill();
         }
 
         // 列表从上往下排，滚动视图也就从顶上开始显示。
@@ -453,7 +519,7 @@ define_class!(
 );
 
 /// 选中的底色滑到新的一行用多久。
-const MARK_SECS: f64 = 0.24;
+const MARK_SECS: f64 = theme::MEDIUM;
 
 struct FlippedIvars {
     /// 选中的底色现在的上沿。
@@ -509,6 +575,9 @@ impl Flipped {
 struct CanvasIvars {
     model: RefCell<Model>,
     slot: Slot,
+    /// 换了一个 profile 看：用量的数从零数上去，刻度一格一格亮起来。
+    count: theme::Pulse,
+    ticking: Cell<bool>,
 }
 
 define_class!(
@@ -566,6 +635,8 @@ impl Canvas {
         let this = Self::alloc(mtm).set_ivars(CanvasIvars {
             model: RefCell::new(Model::default()),
             slot,
+            count: theme::Pulse::new(COUNT_SECS),
+            ticking: Cell::new(false),
         });
         let frame = rect(0.0, 0.0, WIDTH, HEIGHT);
         // SAFETY: `initWithFrame:` 是 NSView 的指定初始化方法，参数是一个 NSRect。
@@ -589,18 +660,45 @@ impl Canvas {
 
     /// 换成新的内容。没变就不重画。
     fn show(&self, model: Model) {
-        if *self.ivars().model.borrow() == model {
+        let ivars = self.ivars();
+        if *ivars.model.borrow() == model {
             return;
         }
         // 画出来的字另外报给辅助功能一份，排在真的控件后面。
         super::ax::describe(self, &spoken(&model), true);
-        *self.ivars().model.borrow_mut() = model;
+        let named = |model: &Model| {
+            model
+                .entries
+                .get(model.selected)
+                .map(|entry| entry.name.clone())
+        };
+        let before = named(&ivars.model.borrow());
+        // 头一回显示直接到位；之后换了一个看，用量才数上去。
+        let switched = before.is_some() && before != named(&model);
+        *ivars.model.borrow_mut() = model;
         self.setNeedsDisplay(true);
+        if switched && !Access::now().still {
+            ivars.count.start();
+            if !ivars.ticking.replace(true) {
+                self.tick();
+            }
+        }
+    }
+
+    fn tick(&self) {
+        self.setNeedsDisplay(true);
+        if !self.ivars().count.active() {
+            self.ivars().ticking.set(false);
+            return;
+        }
+        let me = objc2::Message::retain(self);
+        let _ = super::after(1.0 / 60.0, move || me.tick());
     }
 
     fn draw(&self) {
-        let model = self.ivars().model.borrow();
-        let theme = Theme::of(self, model.opacity);
+        let ivars = self.ivars();
+        let model = ivars.model.borrow();
+        let theme = Theme::of(self);
         let body = |size: f64, weight: Weight| theme::font(size, weight, false);
 
         theme.surface().setFill();
@@ -610,126 +708,376 @@ impl Canvas {
         theme.hairline().setFill();
         NSBezierPath::fillRect(rect(SIDE, 0.0, 1.0, HEIGHT));
 
-        theme::write(
-            "Profiles",
-            22.0,
-            ROW_TOP - 30.0,
-            &body(12.0, Weight::Medium),
-            &theme.secondary(),
+        // 侧栏：小标题前面是标志，最底下是版本号和新建的快捷键。
+        let faint = theme.tertiary();
+        theme::mark(
+            rect(17.0, ROW_TOP - 31.0, 18.0, 18.0),
+            &faint,
+            &faint.colorWithAlphaComponent(0.55),
+            true,
         );
         theme::write(
+            "Profiles",
+            40.0,
+            ROW_TOP - 30.0,
+            &body(12.0, Weight::Medium),
+            &faint,
+        );
+        let small = theme::mono(11.0, Weight::Regular);
+        theme::write(
             &format!("v{}", env!("CARGO_PKG_VERSION")),
-            22.0,
-            HEIGHT - 33.0,
-            &body(11.5, Weight::Regular),
-            &theme.tertiary(),
+            20.0,
+            HEIGHT - 31.0,
+            &small,
+            &faint,
+        );
+        let hint = "⌘N";
+        theme::write(
+            hint,
+            SIDE - 20.0 - theme::measure(hint, &small).width,
+            HEIGHT - 31.0,
+            &small,
+            &faint,
         );
 
         let Some(entry) = model.entries.get(model.selected) else {
-            theme::avatar(rect(LEFT, 150.0, 52.0, 52.0), theme::ACCENT, "", true);
-            theme::write(
+            theme::avatar(rect(LEFT, 136.0, AVATAR, AVATAR), theme::ACCENT, "", true);
+            theme::write_tracked(
                 EMPTY_TITLE,
                 LEFT,
-                226.0,
-                &theme::font(30.0, Weight::Semibold, true),
+                196.0,
+                &body(24.0, Weight::Semibold),
                 &theme.text(),
+                -0.72,
             );
             for (index, text) in EMPTY_LINES.iter().enumerate() {
                 theme::write(
                     text,
                     LEFT,
-                    274.0 + (index as f64) * 21.0,
-                    &body(13.5, Weight::Regular),
+                    236.0 + (index as f64) * 21.0,
+                    &body(13.0, Weight::Regular),
                     &theme.secondary(),
                 );
             }
             theme::write(
                 &model.note,
                 LEFT,
-                BAR_Y - 28.0,
+                FOOT_Y - 26.0,
                 &body(12.0, Weight::Regular),
                 &theme.secondary(),
             );
             return;
         };
 
-        // 头：头像、衬线体的名字，底下一行小字说在不在运行。
+        // 头：头像、名字，底下一颗小标签说在不在运行。
         theme::avatar(
-            rect(LEFT, 62.0, 52.0, 52.0),
+            rect(LEFT, HEAD_Y + 2.0, AVATAR, AVATAR),
             entry.look.color,
             &entry.name,
             true,
         );
-        theme::write(
-            &middle(&entry.name, 24),
-            LEFT + 70.0,
-            58.0,
-            &theme::font(30.0, Weight::Semibold, true),
+        theme::write_tracked(
+            &middle(&entry.name, 22),
+            LEFT + 58.0,
+            HEAD_Y - 3.0,
+            &body(24.0, Weight::Semibold),
             &theme.text(),
+            -0.72,
+        );
+        let live = theme.tone(theme::LIVE);
+        let (word, lead, ink) = match entry.running {
+            Some(_) => ("Running", 19.0, live.clone()),
+            None => ("Not running", 9.0, theme.secondary()),
+        };
+        let tag_font = body(11.5, Weight::Medium);
+        let size = theme::measure(word, &tag_font);
+        let tag = rect(
+            LEFT + 58.0,
+            HEAD_Y + 31.0,
+            lead + size.width.ceil() + 9.0,
+            20.0,
         );
         if entry.running.is_some() {
-            theme::solid(theme::LIVE, 1.0).setFill();
+            theme::solid(theme::LIVE, 0.14).setFill();
         } else {
-            theme.tertiary().setFill();
+            theme.control().setFill();
         }
-        NSBezierPath::bezierPathWithOvalInRect(rect(LEFT + 71.0, 103.5, 7.0, 7.0)).fill();
+        theme::rounded(tag, 10.0).fill();
         theme::write(
-            &status_text(entry.running),
-            LEFT + 85.0,
-            98.5,
-            &body(12.5, Weight::Regular),
-            &theme.secondary(),
+            word,
+            tag.origin.x + lead,
+            tag.origin.y + (tag.size.height - size.height) / 2.0,
+            &tag_font,
+            &ink,
         );
-
-        // 一行一行的设置和信息：没有框，行与行之间一道细线。
-        theme.hairline().setFill();
-        for line in 0..=INFO_LINES {
-            NSBezierPath::fillRect(rect(LEFT, info_y(line), RIGHT - LEFT, 1.0));
+        if let Some(pid) = entry.running {
+            live.setFill();
+            NSBezierPath::bezierPathWithOvalInRect(rect(
+                tag.origin.x + 8.0,
+                tag.origin.y + 7.0,
+                6.0,
+                6.0,
+            ))
+            .fill();
+            theme::write(
+                &format!("pid {pid}"),
+                tag.origin.x + tag.size.width + 9.0,
+                tag.origin.y + 3.0,
+                &theme::mono(11.0, Weight::Regular),
+                &faint,
+            );
         }
-        for (index, (label, value)) in info_lines(entry, model.recording).iter().enumerate() {
-            let y = info_y(index);
+
+        // 用量：两张卡片，大号的数，底下一排刻度。
+        let grow = ivars.count.progress().unwrap_or(1.0);
+        let now = now_ms();
+        for (index, (label, percent)) in usage_cards(entry).into_iter().enumerate() {
+            let age = match (percent, entry.usage) {
+                (Some(_), Some(usage)) => crate::usage::ago(now, usage.at_ms),
+                _ => String::new(),
+            };
+            draw_usage(&theme, usage_rect(index), label, percent, &age, grow);
+        }
+
+        // 设置：一行一行的，行与行之间一道细线。色块、开关、小按钮是真的控件，盖在上面。
+        card(&theme, rect(LEFT, SET_Y, RIGHT - LEFT, SET_H));
+        theme.hairline().setFill();
+        for line in 1..SET_LINES {
+            NSBezierPath::fillRect(rect(LEFT + PAD, set_y(line), SET_RIGHT - LEFT - PAD, 1.0));
+        }
+        let plain = body(13.0, Weight::Regular);
+        for (line, label) in SET_LABELS.iter().enumerate() {
             theme::write(
                 label,
-                LEFT,
-                y + 11.5,
-                &body(13.0, Weight::Regular),
+                LEFT + PAD,
+                set_y(line) + 13.5,
+                &plain,
                 &theme.secondary(),
             );
-            let mut x = VALUE;
-            if matches!(index, LINE_FIVE_HOUR | LINE_WEEKLY) {
-                // 用量：一道细细的进度条，快用完了变成提醒的颜色。
-                if let Some(full) = meter(entry, index) {
-                    let track = rect(VALUE, y + 18.0, METER, 4.0);
-                    theme.track().setFill();
-                    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(track, 2.0, 2.0).fill();
-                    if full > 0.0 {
-                        if full >= 0.9 {
-                            theme::solid(theme::WARN, 1.0).setFill();
-                        } else {
-                            theme.text().setFill();
-                        }
-                        let filled = rect(VALUE, y + 18.0, (METER * full).max(4.0), 4.0);
-                        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(filled, 2.0, 2.0)
-                            .fill();
-                    }
-                    x = VALUE + METER + 16.0;
+        }
+        let y = set_y(LINE_SHORTCUT);
+        match (model.recording, entry.look.shortcut) {
+            (true, _) => theme::write(RECORDING, VALUE, y + 13.5, &plain, &theme.secondary()),
+            (false, None) => theme::write("None", VALUE, y + 13.5, &plain, &faint),
+            (false, Some(keys)) => {
+                // 一颗颗扁平的键帽。
+                let mono = theme::mono(12.0, Weight::Medium);
+                let mut x = VALUE;
+                for cap in keycaps(keys) {
+                    let wide = (theme::measure(&cap, &mono).width.ceil() + 12.0).max(22.0);
+                    let key = rect(x, y + (SET_STEP - 22.0) / 2.0, wide, 22.0);
+                    theme.control().setFill();
+                    theme::rounded(key, 6.0).fill();
+                    let rim = theme::rounded(theme::inset(key, 0.5), 5.5);
+                    rim.setLineWidth(1.0);
+                    theme.edge().setStroke();
+                    rim.stroke();
+                    theme::write_centered(&cap, key, &mono, &theme.text());
+                    x += wide + 4.0;
                 }
             }
-            theme::write(
-                value,
-                x,
-                y + 11.5,
-                &body(13.0, Weight::Regular),
-                &theme.text(),
-            );
         }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        theme::write(
+            &middle(&homely(&entry.folder, home.as_deref()), 30),
+            VALUE,
+            set_y(LINE_FOLDER) + 14.5,
+            &theme::mono(12.0, Weight::Regular),
+            &theme.text(),
+        );
+        draw_preview(&theme, preview_rect(), entry);
+
+        // 最底下：小字，和正在做的事。
+        theme::write(
+            &footer_text(entry),
+            LEFT,
+            FOOT_Y + 5.0,
+            &theme::mono(11.0, Weight::Regular),
+            &faint,
+        );
         theme::write(
             &model.note,
             LEFT,
-            BAR_Y - 28.0,
+            FOOT_Y - 26.0,
             &body(12.0, Weight::Regular),
             &theme.secondary(),
         );
+    }
+}
+
+/// 一张卡片的底：比窗口亮一点的面，一圈细边，底下一点点影子。
+fn card(theme: &Theme, area: NSRect) {
+    let path = theme::rounded(area, CARD_RADIUS);
+    theme::with_shadow(0.2, 2.0, 1.0, || {
+        theme.card().setFill();
+        path.fill();
+    });
+    let rim = theme::rounded(theme::inset(area, 0.5), CARD_RADIUS - 0.5);
+    rim.setLineWidth(1.0);
+    theme.hairline().setStroke();
+    rim.stroke();
+}
+
+/// 一张用量卡片。`grow` 是数上去的进度（0 到 1），不在数就是 1。
+fn draw_usage(theme: &Theme, area: NSRect, label: &str, percent: Option<u8>, age: &str, grow: f64) {
+    card(theme, area);
+    let (x, y) = (area.origin.x + PAD, area.origin.y);
+    let wide = area.size.width - 2.0 * PAD;
+    theme::write(
+        label,
+        x,
+        y + 13.0,
+        &theme::font(12.0, Weight::Medium, false),
+        &theme.secondary(),
+    );
+    let small = theme::font(11.5, Weight::Regular, false);
+    theme::write(
+        age,
+        x + wide - theme::measure(age, &small).width,
+        y + 13.5,
+        &small,
+        &theme.tertiary(),
+    );
+    // 快用完了：数和刻度都变成提醒的颜色。
+    let ink = if percent.is_some_and(|percent| percent >= 90) {
+        theme.tone(theme::WARN)
+    } else {
+        theme.text()
+    };
+    match percent {
+        Some(percent) => {
+            let eased = 1.0 - (1.0 - grow).powi(3);
+            let shown = format!("{:.0}", f64::from(percent) * eased);
+            let (kern, big) = (-1.36, theme::digits(34.0, Weight::Semibold));
+            theme::write_tracked(&shown, x - 1.0, y + 33.0, &big, &ink, kern);
+            let unit = theme::font(15.0, Weight::Medium, false);
+            let across = theme::measure(&shown, &big).width + kern * (shown.len() as f64);
+            theme::write(
+                "%",
+                x + across + 3.0,
+                y + 33.0 + big.ascender() - unit.ascender(),
+                &unit,
+                &theme.secondary(),
+            );
+        }
+        None => theme::write(
+            "No data yet",
+            x,
+            y + 46.0,
+            &theme::font(13.0, Weight::Regular, false),
+            &theme.tertiary(),
+        ),
+    }
+    let gap = 3.0;
+    let tick = (wide - gap * ((TICKS - 1) as f64)) / (TICKS as f64);
+    let (high, base) = (14.0, y + area.size.height - PAD - 14.0);
+    let lit = percent.map_or(0, lit);
+    for index in 0..TICKS {
+        let left = x + (index as f64) * (tick + gap);
+        theme.track().setFill();
+        theme::rounded(rect(left, base, tick, high), 1.5).fill();
+        if index >= lit {
+            continue;
+        }
+        // 亮着的格子一格接一格地长出来，每格比前一格晚一点。
+        let t = ((grow * COUNT_SECS - (index as f64) * 0.012) / theme::FAST).clamp(0.0, 1.0);
+        let rise = high * (1.0 - (1.0 - t).powi(3));
+        if rise > 0.5 {
+            ink.setFill();
+            theme::rounded(rect(left, base + high - rise, tick, rise), 1.5).fill();
+        }
+    }
+}
+
+/// 设置卡片右边的预览：一小条菜单栏、一个小窗口，照着现在的颜色和三个开关画。
+fn draw_preview(theme: &Theme, area: NSRect, entry: &Entry) {
+    let look = &entry.look;
+    let tint = theme::solid(look.color, 1.0);
+    let well = theme::rounded(area, 10.0);
+    theme.well().setFill();
+    well.fill();
+    let (x, y, right) = (
+        area.origin.x,
+        area.origin.y,
+        area.origin.x + area.size.width,
+    );
+    // 菜单栏那一条贴着顶，圆角跟着这块预览走。
+    let context = NSGraphicsContext::currentContext();
+    if let Some(context) = &context {
+        context.saveGraphicsState();
+    }
+    well.addClip();
+    theme.control().setFill();
+    NSBezierPath::fillRect(rect(x, y, area.size.width, 17.0));
+    theme.tertiary().colorWithAlphaComponent(0.45).setFill();
+    for index in 0..3 {
+        let dot = rect(right - 46.0 - f64::from(index) * 10.0, y + 6.0, 5.0, 5.0);
+        NSBezierPath::bezierPathWithOvalInRect(dot).fill();
+    }
+    if look.menu {
+        tint.setFill();
+        theme::rounded(rect(right - 32.0, y + 4.0, 16.0, 9.0), 4.5).fill();
+    }
+    if let Some(context) = &context {
+        context.restoreGraphicsState();
+    }
+    let rim = theme::rounded(theme::inset(area, 0.5), 9.5);
+    rim.setLineWidth(1.0);
+    theme.hairline().setStroke();
+    rim.stroke();
+
+    // 小窗口：边框、名字标签开着才有。
+    let window = rect(x + 22.0, y + 36.0, area.size.width - 44.0, 60.0);
+    theme.card().setFill();
+    theme::rounded(window, 6.0).fill();
+    let edge = theme::rounded(theme::inset(window, 0.5), 5.5);
+    edge.setLineWidth(1.0);
+    theme.edge().setStroke();
+    edge.stroke();
+    theme.tertiary().colorWithAlphaComponent(0.6).setFill();
+    for index in 0..3 {
+        let dot = rect(
+            window.origin.x + 8.0 + f64::from(index) * 7.0,
+            window.origin.y + 8.0,
+            4.0,
+            4.0,
+        );
+        NSBezierPath::bezierPathWithOvalInRect(dot).fill();
+    }
+    theme.control().setFill();
+    for (index, wide) in [58.0, 82.0, 44.0].into_iter().enumerate() {
+        let bar = rect(
+            window.origin.x + 12.0,
+            window.origin.y + 24.0 + (index as f64) * 10.0,
+            wide,
+            5.0,
+        );
+        theme::rounded(bar, 2.5).fill();
+    }
+    if look.border {
+        let frame = theme::rounded(theme::inset(window, 1.0), 5.0);
+        frame.setLineWidth(2.0);
+        tint.setStroke();
+        frame.stroke();
+    }
+    if look.label {
+        let font = theme::font(8.0, Weight::Semibold, false);
+        let name = middle(&entry.name, 12);
+        let wide = theme::measure(&name, &font).width.ceil() + 12.0;
+        let tag = rect(
+            window.origin.x + (window.size.width - wide) / 2.0,
+            window.origin.y - 6.0,
+            wide,
+            12.0,
+        );
+        tint.setFill();
+        theme::rounded(tag, 6.0).fill();
+        let ink = if look.color.is_light() {
+            theme::solid(theme::INK_ON_LIGHT, 1.0)
+        } else {
+            theme::white(0.97)
+        };
+        theme::write_centered(&name, tag, &font, &ink);
     }
 }
 
@@ -750,19 +1098,9 @@ define_class!(
             send(&self.ivars().slot, Act::Primary);
         }
 
-        #[unsafe(method(opacity:))]
-        fn opacity(&self, _sender: Option<&AnyObject>) {
-            send(&self.ivars().slot, Act::Opacity);
-        }
-
         #[unsafe(method(record:))]
         fn record(&self, _sender: Option<&AnyObject>) {
             send(&self.ivars().slot, Act::Record);
-        }
-
-        #[unsafe(method(tune:))]
-        fn tune(&self, _sender: Option<&AnyObject>) {
-            send(&self.ivars().slot, Act::Tune);
         }
 
         #[unsafe(method(reveal:))]
@@ -870,11 +1208,6 @@ struct Manager {
     delete: Retained<GlowButton>,
     quit: Retained<GlowButton>,
     create: Retained<GlowButton>,
-    /// “Translucency”这个链接，和点了它才亮出来的滑块。
-    tune: Retained<GlowButton>,
-    slider: Retained<NSSlider>,
-    /// 表面那层颜色有多不透明。
-    opacity: Cell<f64>,
     /// 各个数据目录占了多少地方：在别的线程上数，数完从这条通道送回来。
     sizes: RefCell<HashMap<String, Sized>>,
     counted: (Sender<Counted>, Receiver<Counted>),
@@ -917,28 +1250,14 @@ impl Manager {
         window.setTitle(&NSString::from_str("Claude Profiles"));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
-        // 窗口本身是透明的：底下垫系统的毛玻璃，上面那层颜色有多透由用户调。
-        window.setOpaque(false);
-        window.setBackgroundColor(Some(&NSColor::clearColor()));
-        // SAFETY: `initWithFrame:` 是 NSView 的指定初始化方法，参数是一个 NSRect。
-        let glass: Retained<NSVisualEffectView> =
-            unsafe { msg_send![NSVisualEffectView::alloc(mtm), initWithFrame: whole] };
-        glass.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
-        glass.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        glass.setState(NSVisualEffectState::Active);
-        window.setContentView(Some(&glass));
+        // 窗口是不透明的：底色自己画，一直铺到顶。
         let canvas = Canvas::new(mtm, slot.clone());
-        canvas.setFrame(glass.bounds());
-        canvas.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        glass.addSubview(&canvas);
+        window.setContentView(Some(&canvas));
         window.setInitialFirstResponder(Some(&canvas));
         window.center();
 
         // 列表：一块能滚的地方，行是放在里面的按钮。平时看不见滚动条，行多了才有。
-        let list_frame = rect(0.0, ROW_TOP - 4.0, SIDE, LIST_BOTTOM - (ROW_TOP - 4.0));
+        let list_frame = rect(0.0, ROW_TOP - 2.0, SIDE, LIST_BOTTOM - (ROW_TOP - 2.0));
         let scroll = NSScrollView::initWithFrame(mtm.alloc(), list_frame);
         scroll.setDrawsBackground(false);
         scroll.setHasVerticalScroller(true);
@@ -959,61 +1278,58 @@ impl Manager {
                 title,
                 Kind::Switch,
                 action,
-                rect(x, info_y(LINE_SHOW) + 5.0, width, 30.0),
+                rect(x, set_y(LINE_SHOW) + 7.0, width, 30.0),
             )
         };
-        let primary = button(
-            "Open",
-            Kind::Primary,
-            sel!(primary:),
-            rect(LEFT, BAR_Y, 150.0, 34.0),
-        );
+        let (primary_frame, quit_frame) = head_frames("Open");
+        let primary = button("Open", Kind::Primary, sel!(primary:), primary_frame);
         // 回车键对应它。
         primary.setKeyEquivalent(&NSString::from_str("\r"));
-        // 文字链接有多宽，就占多宽，靠右对齐。
-        let link = |title: &str, action: Sel, right: f64, y: f64| {
-            let wide = theme::measure(title, &theme::font(12.5, Weight::Medium, false)).width + 1.0;
-            button(title, Kind::Link, action, rect(right - wide, y, wide, 22.0))
+        // 小胶囊按钮：字有多宽就占多宽，靠着那一行的右边。
+        let pill = |title: &str, action: Sel, line: usize| {
+            let wide = pill_wide(title);
+            button(
+                title,
+                Kind::Link,
+                action,
+                rect(
+                    SET_RIGHT - wide,
+                    set_y(line) + (SET_STEP - PILL) / 2.0,
+                    wide,
+                    PILL,
+                ),
+            )
         };
-        let reveal = link(
-            "Show in Finder",
-            sel!(reveal:),
-            RIGHT,
-            info_y(LINE_FOLDER) + 9.0,
-        );
-        let record = link(
-            record_title(None, false),
-            sel!(record:),
-            RIGHT,
-            info_y(LINE_SHORTCUT) + 9.0,
-        );
+        let reveal = pill("Reveal", sel!(reveal:), LINE_FOLDER);
+        reveal.describe("Show in Finder");
+        reveal.setToolTip(Some(&NSString::from_str("Show the data folder in Finder")));
+        let record = pill(record_title(None, false), sel!(record:), LINE_SHORTCUT);
         record.setToolTip(Some(&NSString::from_str(
             "A key combination that brings this profile's Claude to the front from anywhere. Works while it is running.",
         )));
-        let border = switch("Border", sel!(border:), VALUE, 100.0);
-        let label = switch("Label", sel!(label:), VALUE + 108.0, 96.0);
-        let menu = switch("Menu bar", sel!(menu:), VALUE + 204.0, 120.0);
+        let border = switch("Border", sel!(border:), VALUE, 84.0);
+        let label = switch("Label", sel!(label:), VALUE + 92.0, 78.0);
+        let menu = switch("Menu bar", sel!(menu:), VALUE + 178.0, 100.0);
+        let delete_wide = pill_wide("Delete profile…");
         let delete = button(
-            "Delete…",
+            "Delete profile…",
             Kind::Plain,
             sel!(remove:),
-            rect(RIGHT - 62.0, BAR_Y, 62.0, 34.0),
+            rect(RIGHT - delete_wide, FOOT_Y, delete_wide, PILL),
         );
         // 只在它运行着的时候出现：请它的 Claude 退出。
-        let quit = button(
-            "Quit",
-            Kind::Quiet,
-            sel!(quit:),
-            rect(LEFT + 160.0, BAR_Y, 76.0, 34.0),
-        );
-        let create = button(
-            "New Profile",
-            Kind::Quiet,
+        let quit = button("Quit", Kind::Quiet, sel!(quit:), quit_frame);
+        // “新建”是列表里的最后一行，跟着列表一起滚。
+        let create = GlowButton::new(
+            mtm,
+            "New profile",
+            Kind::Add,
+            row_rect(0),
+            target,
             sel!(create:),
-            rect(RIGHT - 112.0, 14.0, 112.0, 28.0),
         );
         create.setToolTip(Some(&NSString::from_str("⌘N")));
-        let tune = link("Translucency", sel!(tune:), SIDE - 22.0, HEIGHT - 37.0);
+        list.addSubview(&create);
         let swatches: Vec<Retained<GlowButton>> = PALETTE
             .iter()
             .enumerate()
@@ -1025,34 +1341,6 @@ impl Manager {
                 swatch
             })
             .collect();
-        let opacity = if sample.is_some() {
-            theme::DEFAULT_OPACITY
-        } else {
-            theme::load_opacity(&places.root)
-        };
-        // SAFETY: 目标对象由这个结构留着，和滑块活得一样久；它实现了这个选择器，参数是一个对象。
-        let slider = unsafe {
-            NSSlider::sliderWithValue_minValue_maxValue_target_action(
-                opacity,
-                theme::MIN_OPACITY,
-                theme::MAX_OPACITY,
-                Some(target),
-                Some(sel!(opacity:)),
-                mtm,
-            )
-        };
-        slider.setFrame(rect(20.0, HEIGHT - 66.0, SIDE - 40.0, 20.0));
-        // 平时收着：点了“Translucency”才出来。
-        slider.setHidden(true);
-        // 读屏念它的名字。控件的辅助功能是它里面那个 cell 在答，所以设在 cell 上。
-        if let Some(cell) = slider.cell() {
-            // SAFETY: `setAccessibilityLabel:` 收一个字符串，会自己拷一份。
-            unsafe {
-                let _: () =
-                    msg_send![&*cell, setAccessibilityLabel: &*NSString::from_str("Translucency")];
-            }
-        }
-        canvas.addSubview(&slider);
 
         let (bar, windows, items) = main_menu(mtm, target);
         app.setMainMenu(Some(&bar));
@@ -1084,9 +1372,6 @@ impl Manager {
             delete,
             quit,
             create,
-            tune,
-            slider,
-            opacity: Cell::new(opacity),
             sizes: RefCell::new(HashMap::new()),
             counted: std::sync::mpsc::channel(),
             places,
@@ -1145,33 +1430,22 @@ impl Manager {
             entries,
             selected,
             note,
-            opacity: self.opacity.get(),
             recording,
         });
-        // 快捷键那一行的链接：叫什么跟着状态走，字有多宽就占多宽，靠右。
+        // 快捷键那一行的小按钮：叫什么跟着状态走，字有多宽就占多宽，靠右。
         let title = record_title(
             entry.as_ref().and_then(|entry| entry.look.shortcut),
             recording,
         );
         if self.record.title().to_string() != title {
             self.record.set_name(title);
-            let wide = theme::measure(title, &theme::font(12.5, Weight::Medium, false)).width + 1.0;
-            self.record
-                .place(rect(RIGHT - wide, info_y(LINE_SHORTCUT) + 9.0, wide, 22.0));
-        }
-
-        // 系统要求降低透明度的时候，这个滑块调了也没用：灰掉，并说明为什么。
-        let access = Access::now();
-        let adjustable = !(access.opaque || access.contrast);
-        if self.slider.isEnabled() != adjustable {
-            self.slider.setEnabled(adjustable);
-            self.tune.setEnabled(adjustable);
-            let why = (!adjustable).then(|| {
-                NSString::from_str(
-                    "Reduce Transparency or Increase Contrast is on in System Settings › Accessibility › Display.",
-                )
-            });
-            self.slider.setToolTip(why.as_deref());
+            let wide = pill_wide(title);
+            self.record.place(rect(
+                SET_RIGHT - wide,
+                set_y(LINE_SHORTCUT) + (SET_STEP - PILL) / 2.0,
+                wide,
+                PILL,
+            ));
         }
 
         for button in [
@@ -1214,10 +1488,12 @@ impl Manager {
             }
         }
         if let Some(entry) = entry {
-            self.primary.set_name(title);
-            // 滑块填上的那一段也跟着这个 profile 的颜色走，不用系统的蓝。
-            self.slider
-                .setTrackFillColor(Some(&theme::solid(entry.look.color, 1.0)));
+            if self.primary.title().to_string() != title {
+                self.primary.set_name(title);
+                let (primary, quit) = head_frames(title);
+                self.primary.place(primary);
+                self.quit.place(quit);
+            }
             for button in [&self.primary, &self.border, &self.label, &self.menu] {
                 button.set_tint(entry.look.color);
             }
@@ -1252,7 +1528,9 @@ impl Manager {
             self.list.addSubview(&row);
             rows.push(row);
         }
-        let wanted = NSSize::new(SIDE, 8.0 + (entries.len() as f64) * ROW_STEP);
+        // 最后一行是“新建”。
+        self.create.place(row_rect(entries.len()));
+        let wanted = NSSize::new(SIDE, 4.0 + ((entries.len() + 1) as f64) * ROW_STEP);
         let now = self.list.frame().size;
         if now.width != wanted.width || now.height != wanted.height {
             self.list.setFrameSize(wanted);
@@ -1356,20 +1634,6 @@ impl Manager {
                     self.assign(keys);
                 }
             }
-            Act::Tune => {
-                self.slider.setHidden(!self.slider.isHidden());
-            }
-            Act::Opacity => {
-                let opacity = self
-                    .slider
-                    .doubleValue()
-                    .clamp(theme::MIN_OPACITY, theme::MAX_OPACITY);
-                self.opacity.set(opacity);
-                // 存不上不碍事：这次照样生效，只是下次打开回到原来的。
-                if self.sample.is_none() {
-                    let _ = theme::save_opacity(&self.places.root, opacity);
-                }
-            }
         }
         self.refresh();
     }
@@ -1409,7 +1673,7 @@ impl Manager {
         match crate::disk::created(&entry.folder) {
             Some(day) => format!("{size}  ·  created {day}"),
             None if entry.folder.exists() => size,
-            None => "Nothing yet — it is made when the profile opens".to_owned(),
+            None => "no data yet".to_owned(),
         }
     }
 
@@ -1952,7 +2216,7 @@ mod tests {
     #[test]
     fn the_swatches_fit_in_the_detail_pane() {
         let last = swatch_rect(PALETTE.len() - 1);
-        assert!(last.origin.x + last.size.width < RIGHT);
+        assert!(last.origin.x + last.size.width < SET_RIGHT);
     }
 
     #[test]
@@ -1961,7 +2225,6 @@ mod tests {
             entries: vec![entry("work", Some(42)), entry("home", None)],
             selected: 0,
             note: "Opening work…".to_owned(),
-            opacity: 1.0,
             recording: false,
         };
         let said: Vec<String> = spoken(&model).into_iter().map(|(text, _)| text).collect();
@@ -1973,7 +2236,6 @@ mod tests {
             "Data folder: /data/work",
             "Color",
             "Show",
-            "Claude Code: Shared with your regular Claude Code",
             "5-hour limit: No data yet",
             "Size: 1.2 GB",
             "Version 0.1.0",
@@ -2009,12 +2271,9 @@ mod tests {
     fn the_version_line_says_when_a_newer_claude_is_waiting() {
         let v = |text: &str| Bundle::Present(Version::parse(text).expect("是版本号"));
         assert_eq!(version_text(&v("1.2"), &v("1.2")), "1.2");
-        assert_eq!(
-            version_text(&v("1.2"), &v("1.3")),
-            "1.2  →  1.3 the next time it opens"
-        );
+        assert_eq!(version_text(&v("1.2"), &v("1.3")), "1.2 → 1.3 on next open");
         assert_eq!(version_text(&v("1.2"), &Bundle::Missing), "1.2");
-        assert!(version_text(&Bundle::Missing, &v("1.3")).starts_with("No copy yet"));
+        assert!(version_text(&Bundle::Missing, &v("1.3")).starts_with("not cloned"));
     }
 
     #[test]
@@ -2035,8 +2294,8 @@ mod tests {
         let keys = Shortcut::parse("ctrl+opt+1");
         assert_eq!(shortcut_text(None, false), "None");
         assert!(shortcut_text(keys, false).starts_with("⌃⌥1"));
-        assert!(shortcut_text(keys, true).starts_with("Press the keys"));
-        assert_eq!(record_title(None, false), "Record…");
+        assert!(shortcut_text(keys, true).starts_with("Press a key"));
+        assert_eq!(record_title(None, false), "Record");
         assert_eq!(record_title(keys, false), "Clear");
         assert_eq!(record_title(keys, true), "Cancel");
         assert_eq!(record_title(None, true), "Cancel");

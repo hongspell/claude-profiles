@@ -26,14 +26,27 @@ pub struct Color {
 
 /// 新建 profile 时轮着用的颜色。挑的是深色、浅色窗口上都看得清，彼此又分得开的几个。
 pub const PALETTE: [(&str, Color); 8] = [
-    ("coral", Color::rgb(0xd9, 0x77, 0x57)),
-    ("indigo", Color::rgb(0x6c, 0x78, 0xe0)),
-    ("teal", Color::rgb(0x3f, 0x9e, 0x9a)),
-    ("amber", Color::rgb(0xd9, 0xa4, 0x41)),
-    ("purple", Color::rgb(0xa8, 0x73, 0xd1)),
-    ("rose", Color::rgb(0xd8, 0x64, 0x8a)),
-    ("sky", Color::rgb(0x4e, 0x94, 0xd8)),
-    ("green", Color::rgb(0x6f, 0xa3, 0x7a)),
+    ("coral", Color::rgb(0xef, 0x97, 0x78)),
+    ("indigo", Color::rgb(0x9c, 0xab, 0xfa)),
+    ("teal", Color::rgb(0x40, 0xc8, 0xc1)),
+    ("amber", Color::rgb(0xd7, 0xa9, 0x55)),
+    ("purple", Color::rgb(0xc7, 0x9c, 0xe8)),
+    ("rose", Color::rgb(0xeb, 0x92, 0xb5)),
+    ("sky", Color::rgb(0x5f, 0xbd, 0xf0)),
+    ("green", Color::rgb(0x79, 0xc6, 0x8a)),
+];
+
+/// 上一版调色板里这八个颜色的值，顺序和 [`PALETTE`] 一样。存着旧值的设置文件读进来时换成新的：
+/// 那是当初从调色板里点的，不是自己挑的颜色，该跟着调色板走。
+const OLD_PALETTE: [Color; 8] = [
+    Color::rgb(0xd9, 0x77, 0x57),
+    Color::rgb(0x6c, 0x78, 0xe0),
+    Color::rgb(0x3f, 0x9e, 0x9a),
+    Color::rgb(0xd9, 0xa4, 0x41),
+    Color::rgb(0xa8, 0x73, 0xd1),
+    Color::rgb(0xd8, 0x64, 0x8a),
+    Color::rgb(0x4e, 0x94, 0xd8),
+    Color::rgb(0x6f, 0xa3, 0x7a),
 ];
 
 impl Color {
@@ -55,7 +68,9 @@ impl Color {
             return None;
         }
         let part = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
-        Some(Self::rgb(part(0)?, part(2)?, part(4)?))
+        let color = Self::rgb(part(0)?, part(2)?, part(4)?);
+        let moved = OLD_PALETTE.iter().position(|old| *old == color);
+        Some(moved.map_or(color, |index| PALETTE[index].1))
     }
 
     /// 调色板里叫什么；不在调色板里就没有名字。
@@ -72,7 +87,7 @@ impl Color {
     pub fn is_light(self) -> bool {
         let luma =
             0.299 * f64::from(self.r) + 0.587 * f64::from(self.g) + 0.114 * f64::from(self.b);
-        luma > 160.0
+        luma > 140.0
     }
 }
 

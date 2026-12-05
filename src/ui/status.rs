@@ -12,7 +12,6 @@
 //! 点了哪一项也只是告诉它（[`Choice`]）。面板窗口只建一个，之后只是摆出来和收起来。
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -24,8 +23,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSBezierPath, NSButton, NSColor, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventType, NSImage, NSPanel, NSPopUpMenuWindowLevel, NSResponder,
-    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -36,17 +34,17 @@ use crate::look::Color;
 
 /// 徽标那张图的边长。
 const BADGE: f64 = 18.0;
-/// 圆点的直径。比图小一圈，和系统自己的菜单栏图标差不多大。
-const DISC: f64 = 15.0;
+/// 徽标里那颗胶囊有多高。比图矮一截，和系统自己的菜单栏图标差不多大。
+const DISC: f64 = 14.0;
 /// 右上角“有事要看”的小圆点的直径。
 const DOT: f64 = 6.0;
 
 /// 面板的宽度、圆角，和里面各段的高度。
 const PANEL_WIDTH: f64 = 272.0;
-const PANEL_RADIUS: f64 = 13.0;
-const HEADER: f64 = 60.0;
+const PANEL_RADIUS: f64 = 14.0;
+const HEADER: f64 = 52.0;
 const NOTICE: f64 = 22.0;
-const ROW: f64 = 34.0;
+const ROW: f64 = 32.0;
 const GAP: f64 = 9.0;
 /// 面板离菜单栏多远。
 const DROP: f64 = 6.0;
@@ -87,6 +85,8 @@ pub struct Content {
     pub label: bool,
     /// 这次运行里边框许不许画。不许的话，那两个开关是灰的。
     pub borders_allowed: bool,
+    /// 把它切到前台的全局快捷键，写成符号（`⌃⌥1`）。没设就是空的。
+    pub shortcut: String,
 }
 
 /// 菜单里的一条提示：行里写短的，鼠标停上去看全的。
@@ -112,8 +112,8 @@ impl Notice {
 /// 面板里能点的几行，从上到下。前三行管这个窗口，后两行（隔一道线）是去管理窗口和退出。
 const ROWS: [(Choice, &str); 5] = [
     (Choice::Front, "Bring to Front"),
-    (Choice::Border, "Window Border"),
-    (Choice::Label, "Name Label"),
+    (Choice::Border, "Window border"),
+    (Choice::Label, "Name label"),
     (Choice::Manage, "Open Claude Profiles…"),
     (Choice::Quit, "Quit"),
 ];
@@ -178,7 +178,6 @@ type Picked = Box<dyn Fn(Choice)>;
 struct FaceIvars {
     content: RefCell<Option<Content>>,
     color: Cell<Color>,
-    opacity: Cell<f64>,
     /// 能点的那三行，从上到下。
     rows: RefCell<Vec<Retained<GlowButton>>>,
     /// 点了哪一项告诉谁。面板先建，知道该告诉谁在后，所以先空着。
@@ -245,7 +244,6 @@ impl Face {
         let this = Self::alloc(mtm).set_ivars(FaceIvars {
             content: RefCell::new(None),
             color: Cell::new(theme::ACCENT),
-            opacity: Cell::new(theme::DEFAULT_OPACITY),
             rows: RefCell::new(Vec::new()),
             picked: RefCell::new(None),
             dismiss: RefCell::new(None),
@@ -268,6 +266,7 @@ impl Face {
                 );
                 button.setTag(row as isize);
                 button.set_toggle(matches!(choice, Choice::Border | Choice::Label));
+                button.set_grave(*choice == Choice::Quit);
                 this.addSubview(&button);
                 button
             })
@@ -296,7 +295,11 @@ impl Face {
             button.place(row_rect(notices, row));
             button.set_tint(ivars.color.get());
             let (on, usable) = match ROWS[row].0 {
-                Choice::Front | Choice::Manage => (false, true),
+                Choice::Front => {
+                    button.set_hint(&content.shortcut);
+                    (false, true)
+                }
+                Choice::Manage => (false, true),
                 Choice::Border => (content.border, content.borders_allowed),
                 Choice::Label => (content.label, content.borders_allowed),
                 Choice::Quit => {
@@ -318,11 +321,11 @@ impl Face {
     /// 告诉辅助功能面板里有什么：上面画出来的字，加上那三行按钮。
     fn speak(&self, content: &Content) {
         let (name, version) = split_title(&content.title);
-        let mut said = vec![(name.to_owned(), rect(60.0, 12.0, PANEL_WIDTH - 76.0, 18.0))];
+        let mut said = vec![(name.to_owned(), rect(52.0, 10.0, PANEL_WIDTH - 68.0, 18.0))];
         if !version.is_empty() {
             said.push((
                 version.to_owned(),
-                rect(60.0, 31.0, PANEL_WIDTH - 76.0, 16.0),
+                rect(52.0, 28.0, PANEL_WIDTH - 68.0, 16.0),
             ));
         }
         for (index, notice) in content.notices.iter().enumerate() {
@@ -391,67 +394,46 @@ impl Face {
         let Some(content) = content.as_ref() else {
             return;
         };
-        let theme = Theme::of(self, ivars.opacity.get());
+        let theme = Theme::of(self);
         let color = ivars.color.get();
         let bounds = self.bounds();
-        let plate = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
-            bounds,
-            PANEL_RADIUS,
-            PANEL_RADIUS,
-        );
-        theme.surface().setFill();
-        plate.fill();
-        let edge = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
-            theme::inset(bounds, 0.5),
-            PANEL_RADIUS,
-            PANEL_RADIUS,
-        );
+        // 一块比窗口亮一点的不透明的面，一圈细边。
+        theme.raised().setFill();
+        theme::rounded(bounds, PANEL_RADIUS).fill();
+        let edge = theme::rounded(theme::inset(bounds, 0.5), PANEL_RADIUS - 0.5);
         edge.setLineWidth(1.0);
-        theme.hairline().setStroke();
+        theme.edge().setStroke();
         edge.stroke();
 
         let (name, version) = split_title(&content.title);
-        theme::avatar(rect(16.0, 14.0, 32.0, 32.0), color, name, true);
+        theme::avatar(rect(14.0, 12.0, 28.0, 28.0), color, name, true);
         theme::write(
             &clipped(name, 22),
-            60.0,
-            if version.is_empty() { 21.0 } else { 13.0 },
-            &theme::font(14.0, Weight::Semibold, false),
+            52.0,
+            if version.is_empty() { 18.0 } else { 10.0 },
+            &theme::font(13.0, Weight::Semibold, false),
             &theme.text(),
         );
         theme::write(
             version,
-            60.0,
-            32.0,
-            &theme::font(11.5, Weight::Regular, false),
-            &theme.secondary(),
+            52.0,
+            28.5,
+            &theme::mono(10.5, Weight::Regular),
+            &theme.tertiary(),
         );
 
         let notices = content.notices.len();
         for (index, notice) in content.notices.iter().enumerate() {
             let y = HEADER + (index as f64) * NOTICE;
             let dot = NSBezierPath::bezierPathWithOvalInRect(rect(19.0, y + 7.0, 6.0, 6.0));
-            theme::with_glow(theme::WARN, 0.8, 4.0, || {
-                theme::solid(theme::WARN, 1.0).setFill();
-                dot.fill();
-            });
+            theme.tone(theme::WARN).setFill();
+            dot.fill();
             theme::write(
                 &clipped(&notice.short, 38),
                 33.0,
                 y + 2.0,
                 &theme::font(12.0, Weight::Medium, false),
-                &theme::solid(
-                    theme::shade(
-                        theme::WARN,
-                        match (theme.dark, theme.contrast) {
-                            (true, false) => 0.15,
-                            (true, true) => 0.45,
-                            (false, false) => -0.35,
-                            (false, true) => -0.62,
-                        },
-                    ),
-                    1.0,
-                ),
+                &theme.tone(theme::WARN),
             );
         }
         theme.hairline().setFill();
@@ -503,12 +485,10 @@ struct Panel {
     /// 刚摆出来的时刻、刚被“在别处点了一下”收起来的时刻。见 `SAME_CLICK`。
     opened: Cell<Option<Instant>>,
     dismissed: Cell<Option<Instant>>,
-    /// 半透明程度记在哪个根目录下面。
-    root: Option<PathBuf>,
 }
 
 impl Panel {
-    fn new(mtm: MainThreadMarker, root: Option<PathBuf>) -> Rc<Self> {
+    fn new(mtm: MainThreadMarker) -> Rc<Self> {
         let frame = rect(0.0, 0.0, PANEL_WIDTH, panel_height(0));
         let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
         // SAFETY: NSPanel（继承自 NSWindow）的指定初始化方法，四个参数的类型和声明一致。
@@ -534,33 +514,8 @@ impl Panel {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
                 | NSWindowCollectionBehavior::Transient,
         );
-        // SAFETY: `initWithFrame:` 是 NSView 的指定初始化方法，参数是一个 NSRect。
-        let glass: Retained<NSVisualEffectView> =
-            unsafe { msg_send![NSVisualEffectView::alloc(mtm), initWithFrame: frame] };
-        glass.setMaterial(NSVisualEffectMaterial::Menu);
-        glass.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        glass.setState(NSVisualEffectState::Active);
-        glass.setWantsLayer(true);
-        // SAFETY: 要了图层之后 `layer` 返回一个 CALayer（或者空）；下面两个是它的属性设置方法，
-        // 参数类型（CGFloat、BOOL）和声明一致。
-        unsafe {
-            let layer: Option<Retained<AnyObject>> = msg_send![&*glass, layer];
-            if let Some(layer) = layer {
-                let _: () = msg_send![&*layer, setCornerRadius: PANEL_RADIUS];
-                let _: () = msg_send![&*layer, setMasksToBounds: true];
-            }
-        }
-        glass.setAutoresizingMask(
-            objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
-                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        window.setContentView(Some(&glass));
         let face = Face::new(mtm);
-        face.setAutoresizingMask(
-            objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
-                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        glass.addSubview(&face);
+        window.setContentView(Some(&face));
         Rc::new(Self {
             window,
             face,
@@ -570,7 +525,6 @@ impl Panel {
             watch: RefCell::new(None),
             opened: Cell::new(None),
             dismissed: Cell::new(None),
-            root,
         })
     }
 
@@ -614,9 +568,6 @@ impl Panel {
 
     /// 摆到菜单栏项的正下方。`anchor` 是菜单栏项在屏幕上的位置，`screen` 是那块屏幕能用的范围。
     fn open(self: &Rc<Self>, anchor: NSRect, screen: Option<NSRect>) {
-        if let Some(root) = &self.root {
-            self.face.ivars().opacity.set(theme::load_opacity(root));
-        }
         let height = panel_height(self.face.notices());
         let mut x = anchor.origin.x;
         if let Some(screen) = screen {
@@ -701,16 +652,15 @@ fn badge(letter: &str, color: Color, attention: bool) -> Retained<NSImage> {
         // 图可能被放大着画（探测用），所以尺寸都按这张图现在的大小算。
         let unit = area.size.width / BADGE;
         let inset = (BADGE - DISC) / 2.0 * unit;
-        theme::avatar(
+        theme::badge(
             rect(
-                area.origin.x + inset,
+                area.origin.x,
                 area.origin.y + inset,
-                DISC * unit,
+                area.size.width,
                 DISC * unit,
             ),
             color,
             &letter,
-            false,
         );
         if attention {
             let dot = DOT * unit;
@@ -769,7 +719,7 @@ pub fn sample_sheet(
 
 /// 探测用：一块不摆出来的面板，里面是做样子的内容。
 fn sample_panel(mtm: MainThreadMarker) -> Rc<Panel> {
-    let panel = Panel::new(mtm, None);
+    let panel = Panel::new(mtm);
     let content = Content {
         title: "work · Claude 18.19841.1".to_owned(),
         notices: vec![Notice::new(
@@ -778,6 +728,7 @@ fn sample_panel(mtm: MainThreadMarker) -> Rc<Panel> {
         border: true,
         label: false,
         borders_allowed: true,
+        shortcut: "⌃⌥1".to_owned(),
     };
     let height = panel_height(content.notices.len());
     panel
@@ -838,19 +789,17 @@ impl Status {
     /// 就弹出面板。`opening` 在面板每次要打开之前被调一次，`chosen` 在点了面板里某一项之后被调。
     ///
     /// `key` 用来让系统分开记每个 profile 的这一项被拖到了菜单栏的哪里。
-    /// `root` 是我们的根目录：面板有多透明记在它下面；没有就用默认的。
     pub fn new(
         mtm: MainThreadMarker,
         letter: String,
         key: &str,
-        root: Option<PathBuf>,
         clicked: impl Fn() -> bool + 'static,
         opening: impl Fn() + 'static,
         chosen: impl Fn(Choice) + 'static,
     ) -> Self {
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         item.setAutosaveName(Some(&NSString::from_str(key)));
-        let panel = Panel::new(mtm, root);
+        let panel = Panel::new(mtm);
         // 点了一项：先收面板，再告诉叠加层。
         let closing = Rc::downgrade(&panel);
         *panel.face.ivars().picked.borrow_mut() = Some(Box::new(move |choice| {

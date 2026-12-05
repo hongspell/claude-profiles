@@ -420,6 +420,7 @@ impl Overlay {
             border: look.border,
             label: look.label,
             borders_allowed: self.config.borders,
+            shortcut: look.shortcut.map(Shortcut::symbols).unwrap_or_default(),
         }
     }
 
@@ -444,10 +445,6 @@ impl Overlay {
                     self.mtm,
                     look::letter(&self.config.name),
                     &format!("profile-{}", self.config.name),
-                    self.config
-                        .places
-                        .as_ref()
-                        .map(|places| places.root.clone()),
                     move || clicked.upgrade().is_some_and(|this| this.open_manager()),
                     move || {
                         if let Some(this) = opening.upgrade() {

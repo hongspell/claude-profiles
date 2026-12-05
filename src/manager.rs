@@ -7,7 +7,6 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::bundle;
 use crate::profile::Places;
 use crate::tools;
 
@@ -18,6 +17,7 @@ const PROGRAM: &str = "manager";
 pub const CLI: &str = "claude-profiles";
 const CONF: &str = "manager.conf";
 const ICON: &str = "icon.icns";
+const ICON_BYTES: &[u8] = include_bytes!("../resources/icon.icns");
 
 pub fn path(places: &Places) -> PathBuf {
     places.apps.join(APP_NAME)
@@ -100,8 +100,8 @@ fn build(dir: &Path, cli: &Path, ui: &Path, places: &Places) -> Result<(), Strin
     for (from, name) in [(ui, PROGRAM), (cli, CLI), (ui, tools::UI_PROGRAM)] {
         std::fs::copy(from, macos.join(name)).map_err(|e| failed("copying the program", e))?;
     }
-    let has_icon = bundle::icon_file(&places.original)
-        .is_some_and(|icon| std::fs::copy(icon, resources.join(ICON)).is_ok());
+    // 图标是自己的（`resources/icon.icns`，由 `probe render icon` 画出来），编进了程序里。写不上就不带图标。
+    let has_icon = std::fs::write(resources.join(ICON), ICON_BYTES).is_ok();
     std::fs::write(resources.join(CONF), conf_text(places)?)
         .map_err(|e| failed("writing the config", e))?;
     std::fs::write(contents.join("Info.plist"), info_plist(has_icon))

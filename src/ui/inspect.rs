@@ -36,6 +36,20 @@ pub fn run(words: &[&str]) -> Option<ExitCode> {
             report(done, Path::new(out))
         }
         ["render", "manager", look, out] => render_manager(look, Path::new(out)),
+        ["render", "icon", out] => {
+            use objc2_app_kit::NSApplicationActivationPolicy;
+            let _started = super::start(NSApplicationActivationPolicy::Accessory)?;
+            let out = Path::new(out);
+            let bytes = if out.extension().is_some_and(|kind| kind == "png") {
+                super::icon::png(1024)
+            } else {
+                super::icon::icns()
+            };
+            let done = bytes.and_then(|bytes| {
+                std::fs::write(out, bytes).map_err(|e| format!("Can't write it: {e}"))
+            });
+            report(done, out)
+        }
         ["render", "menu", look, out] => {
             use objc2_app_kit::NSApplicationActivationPolicy;
             let (mtm, _app) = super::start(NSApplicationActivationPolicy::Accessory)?;

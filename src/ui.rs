@@ -13,6 +13,7 @@ pub mod demo;
 pub mod forward;
 pub mod glow;
 pub mod hotkey;
+pub mod icon;
 pub mod inspect;
 pub mod links;
 pub mod manager;

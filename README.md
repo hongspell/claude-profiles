@@ -65,18 +65,17 @@ claude-profiles manager install
 ```
 
 会在 `~/Applications/Claude Profiles/` 里生成 `Claude Profiles.app`，双击打开（也可以拖进 Dock）。
-左边是 profile 列表，右边是选中那个的状态、颜色、三个显示开关、用量、版本、数据目录、占用大小和快捷键；
-**New Profile** 新建，**Open / Bring to Front** 启动或切到前台，**Quit** 请它退出，**Delete…** 删除（可以选连数据一起删）。
+左边是 profile 列表，右边是选中那个的状态、两张用量卡片、颜色、三个显示开关、快捷键和数据目录，
+旁边一小块预览照着现在的设置画出窗口边框、名字标签和菜单栏徽标的样子；最底下一行小字是版本、占用大小和创建日期。
+列表末尾的 **New profile** 新建，**Open / Bring to Front** 启动或切到前台，**Quit** 请它退出，**Delete profile…** 删除（可以选连数据一起删）。
 
 - **用量**：5 小时额度和每周额度各用了百分之几。数字是 Claude 自己记在数据目录里的，这里只是读出来（不联网），
   所以写着“多久以前的数”；没登录过的 profile 没有。
-- **快捷键**：点 **Record…** 再按一组键（字母、数字、空格要带 `⌘` `⌃` `⌥` 之一，`F1`–`F12` 可以单独用），
+- **快捷键**：点 **Record** 再按一组键（字母、数字、空格要带 `⌘` `⌃` `⌥` 之一，`F1`–`F12` 可以单独用），
   以后在任何程序里按它，都把这个 profile 的 Claude 切到前台。只在它运行着的时候管用；不需要任何隐私权限。
 不装它也行，下面的命令做的是同样的事；`claude-profiles manager` 可以不装直接打开窗口。
 
 ![管理界面](assets/manager.png)
-
-窗口底下是系统的毛玻璃，左下角的 **Translucency** 调它有多透；菜单栏面板跟着同一个设置。
 
 每个运行着的 profile 在菜单栏有一个带颜色的徽标：**左键点它**打开管理窗口并选中这个 profile，
 **右键（或按住 Control 点）**出一个小面板，里面有边框和名字标签的开关、切到前台、打开管理窗口和退出。
@@ -289,7 +288,7 @@ See the command table above for everything else (`profile list | show | set | de
 - Manager window: `↑` `↓` change the selected profile, `↩` opens it, `⌘N` new profile, `⌘O` open, `⇧⌘R` show the data folder in Finder, `⌘⌫` delete. With Keyboard Navigation on, `Tab` reaches every row, swatch, switch and button, and `Space` presses it. The list scrolls when there are many profiles.
 - Menu bar panel: `↑` `↓` move between rows, `↩` or `Space` presses the row, `Esc` closes the panel.
 - Every clickable thing is a real button, so VoiceOver reads what it is and whether it is on; the drawn text (version, data folder, notices) is exposed to accessibility too.
-- Follows System Settings › Accessibility › Display: **Reduce Transparency** makes the surfaces opaque (the Translucency slider is disabled), **Increase Contrast** strengthens hairlines and secondary text, **Reduce Motion** turns off the fades and slides.
+- Follows System Settings › Accessibility › Display: **Increase Contrast** strengthens hairlines and secondary text, **Reduce Motion** turns off the fades and slides.
 
 ### Good to know
 

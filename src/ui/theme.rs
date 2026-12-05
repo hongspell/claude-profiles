@@ -4,77 +4,40 @@
 //! 底下垫的是系统的毛玻璃，上面这层颜色带透明度，透明度由用户在管理窗口里调。
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
     NSAffineTransformNSAppKitAdditions, NSAppearanceCustomization, NSAppearanceNameAqua,
     NSAppearanceNameDarkAqua, NSBezierPath, NSColor, NSFont, NSFontAttributeName,
-    NSFontDescriptorSystemDesignRounded, NSFontDescriptorSystemDesignSerif, NSFontWeightMedium,
-    NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSGradient,
-    NSGraphicsContext, NSShadow, NSStringDrawing, NSView, NSWorkspace,
+    NSFontDescriptorSystemDesignSerif, NSFontWeightMedium, NSFontWeightRegular,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSGraphicsContext, NSKernAttributeName,
+    NSShadow, NSStringDrawing, NSView, NSWorkspace,
 };
 use objc2_foundation::{
-    NSAffineTransform, NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSString,
+    NSAffineTransform, NSArray, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString,
 };
-
-use objc2_app_kit::{NSGradientDrawingOptions, NSWindingRule};
 
 use crate::look::{self, Color};
 
-/// 强调色：陶土色。
-pub const ACCENT: Color = Color::rgb(0xd9, 0x77, 0x57);
+/// 强调色：调色板里的第一个。还没有 profile 的时候用它。
+pub const ACCENT: Color = Color::rgb(0xef, 0x97, 0x78);
 /// 危险操作（删除）用的红。
-pub const DANGER: Color = Color::rgb(0xe5, 0x5b, 0x4d);
+pub const DANGER: Color = Color::rgb(0xf9, 0x77, 0x70);
 /// “在运行”的绿。
-pub const LIVE: Color = Color::rgb(0x5f, 0xc9, 0x8a);
+pub const LIVE: Color = Color::rgb(0x6c, 0xd0, 0x92);
 /// 告警的琥珀色。
-pub const WARN: Color = Color::rgb(0xe0, 0xa9, 0x4a);
+pub const WARN: Color = Color::rgb(0xee, 0xb1, 0x54);
+/// 压在浅色块上的字。
+pub const INK_ON_LIGHT: Color = Color::rgb(0x12, 0x12, 0x12);
 
-pub const MIN_OPACITY: f64 = 0.45;
-pub const MAX_OPACITY: f64 = 1.0;
-pub const DEFAULT_OPACITY: f64 = 0.86;
-const PREFS: &str = "manager.prefs";
-const OPACITY_KEY: &str = "opacity";
-
-/// 半透明程度记在哪个文件里。
-pub fn prefs_path(root: &Path) -> PathBuf {
-    root.join(PREFS)
-}
-
-fn parse_opacity(text: &str) -> Option<f64> {
-    let value: f64 = text
-        .lines()
-        .find_map(|line| line.strip_prefix(OPACITY_KEY)?.strip_prefix('='))?
-        .trim()
-        .parse()
-        .ok()?;
-    value
-        .is_finite()
-        .then(|| value.clamp(MIN_OPACITY, MAX_OPACITY))
-}
-
-/// 读半透明程度。没设过、读不了、写得不对，都用默认的。
-pub fn load_opacity(root: &Path) -> f64 {
-    std::fs::read_to_string(prefs_path(root))
-        .ok()
-        .and_then(|text| parse_opacity(&text))
-        .unwrap_or(DEFAULT_OPACITY)
-}
-
-pub fn save_opacity(root: &Path, opacity: f64) -> std::io::Result<()> {
-    std::fs::create_dir_all(root)?;
-    std::fs::write(
-        prefs_path(root),
-        format!(
-            "{OPACITY_KEY}={:.2}\n",
-            opacity.clamp(MIN_OPACITY, MAX_OPACITY)
-        ),
-    )
-}
+/// 动效的几个时长（秒）：一下就完的、一般的、要走一段路的。
+pub const QUICK: f64 = 0.15;
+pub const FAST: f64 = 0.25;
+pub const MEDIUM: f64 = 0.35;
+/// 按下去缩到多大。
+pub const PRESSED: f64 = 0.97;
 
 pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
@@ -304,68 +267,6 @@ pub fn scaled(area: NSRect, scale: f64, draw: impl FnOnce()) {
     }
 }
 
-/// 一小团柔光：`center` 最亮，往外到 `reach` 褪没。只落在 `clip` 以内。
-pub fn spot(clip: &NSBezierPath, center: NSPoint, reach: f64, color: Color, alpha: f64) {
-    if alpha <= 0.0 || reach <= 0.0 {
-        return;
-    }
-    let Some(gradient) = NSGradient::initWithStartingColor_endingColor(
-        NSGradient::alloc(),
-        &solid(color, alpha.min(1.0)),
-        &solid(color, 0.0),
-    ) else {
-        return;
-    };
-    let context = NSGraphicsContext::currentContext();
-    if let Some(context) = &context {
-        context.saveGraphicsState();
-    }
-    clip.addClip();
-    gradient.drawFromCenter_radius_toCenter_radius_options(
-        center,
-        0.0,
-        center,
-        reach,
-        NSGradientDrawingOptions(0),
-    );
-    if let Some(context) = &context {
-        context.restoreGraphicsState();
-    }
-}
-
-/// 圆角矩形贴边的那一圈（宽 `width`）。拿它当 [`spot`] 的范围，光就只照在边上。
-pub fn ring(area: NSRect, radius: f64, width: f64) -> Retained<NSBezierPath> {
-    let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, radius, radius);
-    let inner = (radius - width).max(0.0);
-    path.appendBezierPath(&NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
-        inset(area, width),
-        inner,
-        inner,
-    ));
-    path.setWindingRule(NSWindingRule::EvenOdd);
-    path
-}
-
-/// 沿着矩形的边走：从 `(x, y)` 那个角出发，先走横边，走了 `s` 远的地方。走过一圈就接着绕。
-pub fn along(area: NSRect, s: f64) -> NSPoint {
-    let (x, y) = (area.origin.x, area.origin.y);
-    let (w, h) = (area.size.width, area.size.height);
-    let total = 2.0 * (w + h);
-    if total <= 0.0 {
-        return NSPoint::new(x, y);
-    }
-    let s = s.rem_euclid(total);
-    if s < w {
-        NSPoint::new(x + s, y)
-    } else if s < w + h {
-        NSPoint::new(x + w, y + (s - w))
-    } else if s < 2.0 * w + h {
-        NSPoint::new(x + w - (s - w - h), y + h)
-    } else {
-        NSPoint::new(x, y + h - (s - 2.0 * w - h))
-    }
-}
-
 /// 带着一道往下落的浅影子去画：东西像是浮在面上一点点。`drop` 是影子往下偏多少。
 pub fn with_shadow(alpha: f64, blur: f64, drop: f64, draw: impl FnOnce()) {
     let context = NSGraphicsContext::currentContext();
@@ -398,17 +299,16 @@ pub fn middle(text: &str, limit: usize) -> String {
     format!("{start}…{end}")
 }
 
-/// 现在是深色外观还是浅色外观、表面那层颜色有多不透明、要不要加重对比。
+/// 现在是深色外观还是浅色外观、要不要加重对比。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
     pub dark: bool,
-    pub opacity: f64,
     pub contrast: bool,
 }
 
 impl Theme {
     /// 按这个视图现在实际用的外观来。
-    pub fn of(view: &NSView, opacity: f64) -> Self {
+    pub fn of(view: &NSView) -> Self {
         // SAFETY: AppKit 导出的两个常量字符串，进程存续期间一直有效。
         let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
         let best = view
@@ -417,12 +317,6 @@ impl Theme {
         let access = Access::now();
         Self {
             dark: best.is_some_and(|name| name.isEqualToString(dark)),
-            // 系统要求降低透明度（或者加重对比）的时候，不管用户调的是多少，都不透。
-            opacity: if access.opaque || access.contrast {
-                1.0
-            } else {
-                opacity
-            },
             contrast: access.contrast,
         }
     }
@@ -432,50 +326,99 @@ impl Theme {
         if self.dark { white(dark) } else { black(light) }
     }
 
-    /// 窗口主体的底色。
+    /// 窗口主体的底色。不带一点色相的灰，不透。
     pub fn surface(&self) -> Retained<NSColor> {
         if self.dark {
-            hex(0x1f1e1d, self.opacity)
+            hex(0x141414, 1.0)
         } else {
-            hex(0xfaf9f5, self.opacity)
+            hex(0xfafafa, 1.0)
         }
     }
 
-    /// 侧栏的底色，比主体沉一点、透一点。
+    /// 侧栏的底色，比主体沉一点。
     pub fn sidebar(&self) -> Retained<NSColor> {
         if self.dark {
-            hex(0x141312, self.opacity * 0.82)
+            hex(0x111111, 1.0)
         } else {
-            hex(0xebe8dd, self.opacity * 0.82)
+            hex(0xf2f2f2, 1.0)
+        }
+    }
+
+    /// 卡片的底色，比主体高一级。
+    pub fn card(&self) -> Retained<NSColor> {
+        if self.dark {
+            hex(0x1a1a1a, 1.0)
+        } else {
+            hex(0xffffff, 1.0)
+        }
+    }
+
+    /// 弹出来的面板的底色，再高一级。
+    pub fn raised(&self) -> Retained<NSColor> {
+        if self.dark {
+            hex(0x222222, 1.0)
+        } else {
+            hex(0xffffff, 1.0)
+        }
+    }
+
+    /// 嵌进去的一小块（预览图）的底色，比主体还沉。
+    pub fn well(&self) -> Retained<NSColor> {
+        if self.dark {
+            hex(0x0c0c0c, 1.0)
+        } else {
+            hex(0xececec, 1.0)
         }
     }
 
     pub fn text(&self) -> Retained<NSColor> {
         if self.dark {
-            hex(0xf5f4ef, 1.0)
+            hex(0xf5f5f5, 1.0)
         } else {
-            hex(0x1f1e1d, 1.0)
+            hex(0x171717, 1.0)
+        }
+    }
+
+    /// 和 [`Theme::text`] 反着的颜色：压在用文字颜色涂的块上的字。
+    pub fn inverse(&self) -> Retained<NSColor> {
+        if self.dark {
+            hex(0x121212, 1.0)
+        } else {
+            hex(0xfafafa, 1.0)
         }
     }
 
     pub fn secondary(&self) -> Retained<NSColor> {
         match (self.dark, self.contrast) {
-            (true, false) => hex(0xb3b0a6, 1.0),
-            (true, true) => hex(0xe2e0d8, 1.0),
-            (false, false) => hex(0x5e5c55, 1.0),
-            (false, true) => hex(0x33312d, 1.0),
+            (true, false) => hex(0xa1a1a1, 1.0),
+            (true, true) => hex(0xdcdcdc, 1.0),
+            (false, false) => hex(0x5f5f5f, 1.0),
+            (false, true) => hex(0x333333, 1.0),
         }
     }
 
     pub fn tertiary(&self) -> Retained<NSColor> {
         match (self.dark, self.contrast) {
-            (true, false) => hex(0x7d7a72, 1.0),
-            (true, true) => hex(0xb3b0a6, 1.0),
-            (false, false) => hex(0x9a978e, 1.0),
-            (false, true) => hex(0x5e5c55, 1.0),
+            (true, false) => hex(0x6e6e6e, 1.0),
+            (true, true) => hex(0xa1a1a1, 1.0),
+            (false, false) => hex(0x8f8f8f, 1.0),
+            (false, true) => hex(0x5f5f5f, 1.0),
         }
     }
 
+    /// 一个带语义的颜色（在运行、告警、危险）当字用时的样子：浅色外观里压暗，不然看不清。
+    pub fn tone(&self, color: Color) -> Retained<NSColor> {
+        solid(
+            if self.dark {
+                color
+            } else {
+                shade(color, -0.38)
+            },
+            1.0,
+        )
+    }
+
+    /// 细线和卡片的描边。
     pub fn hairline(&self) -> Retained<NSColor> {
         if self.contrast {
             self.wash(0.42, 0.42)
@@ -484,31 +427,40 @@ impl Theme {
         }
     }
 
-    /// 选中的行、按下的按钮垫的那层。
+    /// 重一点的描边：弹出面板、键帽。
+    pub fn edge(&self) -> Retained<NSColor> {
+        if self.contrast {
+            self.wash(0.5, 0.5)
+        } else {
+            self.wash(0.16, 0.14)
+        }
+    }
+
+    /// 选中的行、鼠标停着的灰按钮垫的那层。
     pub fn selected(&self) -> Retained<NSColor> {
         if self.contrast {
             self.wash(0.22, 0.16)
         } else {
-            self.wash(0.10, 0.07)
+            self.wash(0.11, 0.08)
         }
     }
 
     /// 不强调的按钮垫的那层。
     pub fn control(&self) -> Retained<NSColor> {
-        self.wash(0.07, 0.045)
+        self.wash(0.06, 0.05)
     }
 
-    /// 鼠标停着的行垫的那层。`level` 是 0 到 1：光渐渐亮起来的过程。
+    /// 鼠标停着的行垫的那层。`level` 是 0 到 1：渐渐亮起来的过程。
     pub fn hover(&self, level: f64) -> Retained<NSColor> {
-        self.wash(0.07 * level, 0.045 * level)
+        self.wash(0.06 * level, 0.05 * level)
     }
 
-    /// 关着的开关的轨道。
+    /// 关着的开关的轨道、没亮的刻度。
     pub fn track(&self) -> Retained<NSColor> {
         if self.contrast {
             self.wash(0.40, 0.40)
         } else {
-            self.wash(0.16, 0.16)
+            self.wash(0.11, 0.10)
         }
     }
 }
@@ -520,17 +472,22 @@ pub enum Weight {
     Semibold,
 }
 
+impl Weight {
+    fn value(self) -> f64 {
+        // SAFETY: AppKit 导出的常量，只是几个数。
+        unsafe {
+            match self {
+                Self::Regular => NSFontWeightRegular,
+                Self::Medium => NSFontWeightMedium,
+                Self::Semibold => NSFontWeightSemibold,
+            }
+        }
+    }
+}
+
 /// 字体。`serif` 是系统的衬线体（New York），只用在大标题上。
 pub fn font(size: f64, weight: Weight, serif: bool) -> Retained<NSFont> {
-    // SAFETY: AppKit 导出的常量，只是几个数。
-    let weight = unsafe {
-        match weight {
-            Weight::Regular => NSFontWeightRegular,
-            Weight::Medium => NSFontWeightMedium,
-            Weight::Semibold => NSFontWeightSemibold,
-        }
-    };
-    let plain = NSFont::systemFontOfSize_weight(size, weight);
+    let plain = NSFont::systemFontOfSize_weight(size, weight.value());
     if !serif {
         return plain;
     }
@@ -541,6 +498,16 @@ pub fn font(size: f64, weight: Weight, serif: bool) -> Retained<NSFont> {
         .fontDescriptorWithDesign(design)
         .and_then(|descriptor| NSFont::fontWithDescriptor_size(&descriptor, size))
         .unwrap_or(plain)
+}
+
+/// 等宽字体：版本号、路径、进程号、键帽上的字。
+pub fn mono(size: f64, weight: Weight) -> Retained<NSFont> {
+    NSFont::monospacedSystemFontOfSize_weight(size, weight.value())
+}
+
+/// 数字等宽的系统字体：会跳动的数（用量的百分数）用它，数在变的时候宽度不抖。
+pub fn digits(size: f64, weight: Weight) -> Retained<NSFont> {
+    NSFont::monospacedDigitSystemFontOfSize_weight(size, weight.value())
 }
 
 fn attributes(font: &NSFont, color: &NSColor) -> Retained<NSDictionary<NSString, AnyObject>> {
@@ -566,6 +533,56 @@ pub fn write(text: &str, x: f64, y: f64, font: &NSFont, color: &NSColor) {
     }
 }
 
+/// 和 [`write`] 一样，只是字与字之间收紧（`kern` 为负）或放宽一点：大号的标题和数字要收紧才好看。
+pub fn write_tracked(text: &str, x: f64, y: f64, font: &NSFont, color: &NSColor, kern: f64) {
+    let font: &AnyObject = font;
+    let color: &AnyObject = color;
+    let kern = NSNumber::new_f64(kern);
+    let spacing: &AnyObject = &kern;
+    // SAFETY: AppKit 导出的三个常量字符串，进程存续期间一直有效。
+    let keys = unsafe {
+        [
+            NSFontAttributeName,
+            NSForegroundColorAttributeName,
+            NSKernAttributeName,
+        ]
+    };
+    let attributes = NSDictionary::from_slices(&keys, &[font, color, spacing]);
+    // SAFETY: 属性字典里的键和值的类型是这个方法要的（字体、颜色、一个数）；调用方正在画图。
+    unsafe {
+        NSString::from_str(text).drawAtPoint_withAttributes(NSPoint::new(x, y), Some(&attributes));
+    }
+}
+
+/// 圆角矩形的路径。
+pub fn rounded(area: NSRect, radius: f64) -> Retained<NSBezierPath> {
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, radius, radius)
+}
+
+/// 标志：左右错开的两个半圆。`area` 是它占的正方形（四周自带留白），`flipped` 是所在的视图原点在不在左上角。
+/// 左半个圆心偏上，右半个偏下；两半之间留一道缝。
+pub fn mark(area: NSRect, left: &NSColor, right: &NSColor, flipped: bool) {
+    let unit = area.size.width / 160.0;
+    let half = |cx: f64, cy: f64, from: f64| {
+        let cy = if flipped { cy } else { 160.0 - cy };
+        let center = NSPoint::new(area.origin.x + cx * unit, area.origin.y + cy * unit);
+        let path = NSBezierPath::bezierPath();
+        // 从正上（或正下）绕半圈：90° 到 270° 经过正左，270° 到 450° 经过正右，原点在哪个角都一样。
+        path.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle(
+            center,
+            52.0 * unit,
+            from,
+            from + 180.0,
+        );
+        path.closePath();
+        path
+    };
+    left.setFill();
+    half(74.0, 74.0, 90.0).fill();
+    right.setFill();
+    half(86.0, 86.0, 270.0).fill();
+}
+
 /// 在 `area` 里横竖都居中写一行字。
 pub fn write_centered(text: &str, area: NSRect, font: &NSFont, color: &NSColor) {
     let size = measure(text, font);
@@ -576,84 +593,6 @@ pub fn write_centered(text: &str, area: NSRect, font: &NSFont, color: &NSColor) 
         font,
         color,
     );
-}
-
-/// 带着一圈光晕去画：`draw` 里画出来的形状周围会有 `color` 的柔光。
-pub fn with_glow(color: Color, alpha: f64, blur: f64, draw: impl FnOnce()) {
-    let context = NSGraphicsContext::currentContext();
-    if let Some(context) = &context {
-        context.saveGraphicsState();
-    }
-    if alpha > 0.0 {
-        let glow = NSShadow::new();
-        glow.setShadowColor(Some(&solid(color, alpha)));
-        glow.setShadowBlurRadius(blur);
-        glow.setShadowOffset(NSSize::new(0.0, 0.0));
-        glow.set();
-    }
-    draw();
-    if let Some(context) = &context {
-        context.restoreGraphicsState();
-    }
-}
-
-/// 从上到下由亮到暗地填一个形状。`flipped` 说的是正在画的视图是不是 y 往下长。
-pub fn fill_gradient(path: &NSBezierPath, color: Color, flipped: bool) {
-    fill_gradient_at(path, color, 1.0, flipped);
-}
-
-/// 同上，整体带一个透明度。
-pub fn fill_gradient_at(path: &NSBezierPath, color: Color, alpha: f64, flipped: bool) {
-    let top = solid(shade(color, 0.20), alpha);
-    let bottom = solid(shade(color, -0.10), alpha);
-    match NSGradient::initWithStartingColor_endingColor(NSGradient::alloc(), &top, &bottom) {
-        Some(gradient) => gradient.drawInBezierPath_angle(path, if flipped { 90.0 } else { -90.0 }),
-        None => {
-            solid(color, alpha).setFill();
-            path.fill();
-        }
-    }
-}
-
-/// 一个 profile 的圆点：渐变、一圈柔光、上沿一道高光，中间是名字里第一个英文字母或数字（没有就空着）。
-pub fn orb(area: NSRect, color: Color, name: &str, glow: f64, flipped: bool) {
-    let path = NSBezierPath::bezierPathWithOvalInRect(area);
-    with_glow(color, glow, area.size.width * 0.32, || {
-        solid(color, 1.0).setFill();
-        path.fill();
-    });
-    fill_gradient(&path, color, flipped);
-    let rim = NSBezierPath::bezierPathWithOvalInRect(inset(area, 0.5));
-    rim.setLineWidth(1.0);
-    white(0.22).setStroke();
-    rim.stroke();
-    let letter = look::letter(name);
-    if letter.is_empty() {
-        return;
-    }
-    let ink = if color.is_light() {
-        black(0.82)
-    } else {
-        white(0.96)
-    };
-    write_centered(
-        &letter,
-        area,
-        &font(area.size.width * 0.5, Weight::Semibold, false),
-        &ink,
-    );
-}
-
-/// 圆头的系统字体（SF Rounded），头像里的那个字母用。
-fn rounded_font(size: f64) -> Retained<NSFont> {
-    let plain = font(size, Weight::Semibold, false);
-    // SAFETY: AppKit 导出的常量字符串，进程存续期间一直有效。
-    let design = unsafe { NSFontDescriptorSystemDesignRounded };
-    plain
-        .fontDescriptor()
-        .fontDescriptorWithDesign(design)
-        .and_then(|descriptor| NSFont::fontWithDescriptor_size(&descriptor, size))
-        .unwrap_or(plain)
 }
 
 /// 一颗四角星：中心在 `(cx, cy)`，尖到中心的距离是 `reach`。
@@ -675,53 +614,75 @@ fn sparkle(cx: f64, cy: f64, reach: f64) -> Retained<NSBezierPath> {
     path
 }
 
-/// 一个 profile 的头像：圆角方块（和 macOS 的应用图标一个路数），上亮下暗的渐变、顶上一层淡淡的高光、
-/// 一道细边、一圈柔光；中间是名字里第一个英文字母或数字，名字里没有的话是两颗星。
-/// 管理窗口、菜单栏面板、菜单栏图标用的都是它，所以认得出是同一样东西。
+/// 一个 profile 的头像：一个正圆，平涂它的颜色；中间是名字里第一个英文字母或数字，
+/// 名字里没有的话是两颗星。管理窗口、菜单栏面板、菜单栏图标用的都是它，所以认得出是同一样东西。
 pub fn avatar(area: NSRect, color: Color, name: &str, flipped: bool) {
     let side = area.size.width;
-    let radius = side * 0.27;
-    // 平的一块颜色：不渐变、不描边、不发光。
     solid(color, 1.0).setFill();
-    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, radius, radius).fill();
+    NSBezierPath::bezierPathWithOvalInRect(area).fill();
 
     let ink = if color.is_light() {
-        black(0.78)
+        solid(INK_ON_LIGHT, 1.0)
     } else {
         white(0.97)
     };
     let letter = look::letter(name);
     if !letter.is_empty() {
-        write_centered(&letter, area, &rounded_font(side * 0.52), &ink);
+        write_centered(
+            &letter,
+            area,
+            &font(side * 0.46, Weight::Semibold, false),
+            &ink,
+        );
         return;
     }
     // 没有字母可写：一大一小两颗星，小的在右上。
     let up = if flipped { -1.0 } else { 1.0 };
     let (cx, cy) = (area.origin.x + side / 2.0, area.origin.y + side / 2.0);
     ink.setFill();
-    sparkle(cx - side * 0.06, cy - up * side * 0.06, side * 0.27).fill();
-    sparkle(cx + side * 0.21, cy + up * side * 0.21, side * 0.11).fill();
+    sparkle(cx - side * 0.05, cy - up * side * 0.05, side * 0.24).fill();
+    sparkle(cx + side * 0.19, cy + up * side * 0.19, side * 0.10).fill();
+}
+
+/// 菜单栏上的徽标：一颗这个 profile 颜色的小胶囊，里面是名字的首字母（没有字母就是一颗星）。
+pub fn badge(area: NSRect, color: Color, name: &str) {
+    let radius = area.size.height / 2.0;
+    solid(color, 1.0).setFill();
+    rounded(area, radius).fill();
+    let ink = if color.is_light() {
+        solid(INK_ON_LIGHT, 1.0)
+    } else {
+        white(0.97)
+    };
+    let letter = look::letter(name);
+    if letter.is_empty() {
+        ink.setFill();
+        sparkle(
+            area.origin.x + area.size.width / 2.0,
+            area.origin.y + radius,
+            radius * 0.62,
+        )
+        .fill();
+    } else {
+        let font = font(area.size.height * 0.72, Weight::Semibold, false);
+        write_centered(&letter, area, &font, &ink);
+    }
 }
 
 /// 开关的钮在半路上最多被拉长多少。
-const STRETCH: f64 = 5.0;
+const STRETCH: f64 = 4.0;
 
 /// 一个开关。`level` 是 0（关）到 1（开）：钮滑过去、轨道渐渐变成“开着”的样子的过程。
-/// `area` 是轨道的范围。
+/// `area` 是轨道的范围。开着不上颜色：轨道变成文字的颜色，钮变成底的颜色。
 pub fn switch(area: NSRect, level: f64, theme: &Theme, enabled: bool) {
     let level = level.clamp(0.0, 1.0);
+    let dim = if enabled { 1.0 } else { 0.45 };
     let radius = area.size.height / 2.0;
     let track = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, radius, radius);
     theme.track().setFill();
     track.fill();
-    // 开着不上颜色：深色外观里轨道变亮、钮变暗，浅色外观里轨道变暗、钮还是白的。
-    let dim = if enabled { 1.0 } else { 0.5 };
     if level > 0.0 {
-        if theme.dark {
-            white(0.86 * level * dim).setFill();
-        } else {
-            black(0.80 * level * dim).setFill();
-        }
+        theme.text().colorWithAlphaComponent(level * dim).setFill();
         track.fill();
     }
     if theme.contrast {
@@ -744,33 +705,18 @@ pub fn switch(area: NSRect, level: f64, theme: &Theme, enabled: bool) {
         size / 2.0,
         size / 2.0,
     );
-    let shade = if theme.dark { 1.0 - 0.86 * level } else { 1.0 };
-    with_glow(Color::rgb(0, 0, 0), 0.30, 2.5, || {
-        NSColor::colorWithSRGBRed_green_blue_alpha(
-            shade,
-            shade,
-            shade,
-            if enabled { 1.0 } else { 0.6 },
-        )
+    theme
+        .secondary()
+        .colorWithAlphaComponent((1.0 - level) * dim)
         .setFill();
-        knob.fill();
-    });
+    knob.fill();
+    theme.inverse().colorWithAlphaComponent(level).setFill();
+    knob.fill();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn opacity_is_read_back_and_kept_in_range() {
-        assert_eq!(parse_opacity("opacity=0.70\n"), Some(0.70));
-        assert_eq!(parse_opacity("other=1\nopacity= 0.9 \n"), Some(0.9));
-        assert_eq!(parse_opacity("opacity=0.01\n"), Some(MIN_OPACITY));
-        assert_eq!(parse_opacity("opacity=7\n"), Some(MAX_OPACITY));
-        assert_eq!(parse_opacity("opacity=nan\n"), None);
-        assert_eq!(parse_opacity("opacity=abc\n"), None);
-        assert_eq!(parse_opacity(""), None);
-    }
 
     #[test]
     fn the_access_switches_are_read_from_a_list() {
@@ -832,23 +778,6 @@ mod tests {
         assert!(overshoot(0.0).abs() < 1e-9);
         assert!((overshoot(1.0) - 1.0).abs() < 1e-9);
         assert!(overshoot(0.7) > 1.0);
-    }
-
-    #[test]
-    fn walking_along_a_rectangle_goes_round_and_wraps() {
-        let area = rect(10.0, 20.0, 100.0, 40.0);
-        let at = |s: f64| {
-            let point = along(area, s);
-            (point.x, point.y)
-        };
-        assert_eq!(at(0.0), (10.0, 20.0));
-        assert_eq!(at(30.0), (40.0, 20.0));
-        assert_eq!(at(110.0), (110.0, 30.0));
-        assert_eq!(at(160.0), (90.0, 60.0));
-        assert_eq!(at(260.0), (10.0, 40.0));
-        // 一圈是 280：再走就接着绕，往回走也一样。
-        assert_eq!(at(310.0), at(30.0));
-        assert_eq!(at(-20.0), at(260.0));
     }
 
     #[test]

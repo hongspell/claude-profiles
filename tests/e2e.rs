@@ -2751,7 +2751,7 @@ fn the_manager_window_creates_restyles_opens_and_deletes() {
     );
     let look = world.must(&["profile", "show", "甲"]).out;
     assert!(
-        look.contains("#d9a441") && look.contains("name label off"),
+        look.contains("#d7a955") && look.contains("name label off"),
         "{look}"
     );
     assert!(look.contains("window border on"), "{look}");

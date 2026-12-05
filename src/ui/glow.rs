@@ -1,12 +1,13 @@
-//! 自己画的按钮：圆角的按钮、开关、列表里的一行、一个色块、面板里的一行。
-//! 不发彩色的光：平的底、一道细边、底下一道浅影子；鼠标停上去，离指针近的那段边亮起来并跟着指针走。
+//! 自己画的按钮：胶囊形的按钮、开关、列表里的一行、一个色块、面板里的一行。
+//! 不带颜色、不发光：主要的那个是一块白（浅色外观里是一块黑），别的是一层淡淡的灰；
+//! 控件一律是两头全圆的胶囊，色块和头像是正圆。
 //!
 //! 它们都还是真的 NSButton（只是不让系统画）：点击、空格键、Tab 键走到它、目标和动作、
 //! 辅助功能里的身份（按钮、勾选框、单选项）都是系统原来那一套，这里只换了长相。
-//! 光晕要画在形状外面，所以视图比看得见的形状四周各大一圈；只有形状以内才收得到鼠标。
+//! 视图比看得见的形状四周各大一圈（焦点环画在外面）；只有形状以内才收得到鼠标。
 //!
-//! 点一下会有一个很短的回应，过后完全静止：按钮按下去小一点、暗一点，松开弹回，
-//! 两点光从点的地方沿着边跑开、绕到对面碰头；开关的钮被拉长着滑过去；色块的圈扩出来；面板里的行闪一下再办事。
+//! 点一下会有一个很短的回应，过后完全静止：按下去缩到 0.97，松开回来；主要按钮的箭头飞出去再从左边回来；
+//! 开关的钮被拉长着滑过去；色块的圈扩出来；面板里的行闪一下再办事。
 //! 系统开了“减弱动态效果”时这些都没有。
 
 use std::cell::{Cell, RefCell};
@@ -30,26 +31,19 @@ use crate::look::Color;
 
 /// 形状四周留给光晕的地方。
 pub const MARGIN: f64 = 12.0;
-const TRACK_WIDTH: f64 = 34.0;
-const TRACK_HEIGHT: f64 = 20.0;
+const TRACK_WIDTH: f64 = 30.0;
+const TRACK_HEIGHT: f64 = 18.0;
 /// 光亮起来、开关滑过去各用多久。
-const HOVER_SECS: f64 = 0.14;
-const SLIDE_SECS: f64 = 0.18;
+const HOVER_SECS: f64 = theme::QUICK;
+const SLIDE_SECS: f64 = theme::FAST;
 /// 按下去缩小、点完之后那一下回应各用多久。
-const PRESS_SECS: f64 = 0.09;
-const PULSE_SECS: f64 = 0.42;
-/// 胶囊按到底小多少、松开后弹过头多少；色块按到底小多少。
-const SINK: f64 = 0.035;
-const BOUNCE: f64 = 0.014;
+const PRESS_SECS: f64 = 0.12;
+const PULSE_SECS: f64 = theme::MEDIUM;
+/// 按到底小多少；色块按到底小多少。
+const SINK: f64 = 1.0 - theme::PRESSED;
 const SWATCH_SINK: f64 = 0.10;
 /// 面板里的行闪多久再办事。
 const BLINK_SECS: f64 = 0.11;
-/// 按钮的圆角（矮的按钮就是半个高）。
-const RADIUS: f64 = 10.0;
-/// 指针照亮多长的一段边；点完之后沿边跑的那点光有多大。
-const EDGE_REACH: f64 = 78.0;
-const GLINT_REACH: f64 = 30.0;
-const WHITE: Color = Color::rgb(0xff, 0xff, 0xff);
 /// 过渡的时候多久画一帧。
 const FRAME_SECS: f64 = 1.0 / 60.0;
 
@@ -73,13 +67,15 @@ pub enum Kind {
     Link,
     /// 只有字、颜色很淡的按钮，鼠标停上去变红。给“删除”用：要有，但不该显眼。
     Plain,
+    /// 侧栏里“新建”的那一行：一个圈着的加号，后面是字。
+    Add,
 }
 
 impl Kind {
     /// 这种按钮的视图比看得见的形状大多少。列表里的行挨得紧，不往外发光。
     fn margin(self) -> f64 {
         match self {
-            Self::Row => 0.0,
+            Self::Row | Self::Add => 0.0,
             _ => MARGIN,
         }
     }
@@ -110,6 +106,10 @@ pub struct Ivars {
     live: Cell<bool>,
     /// 面板行：右边带不带开关。
     toggle: Cell<bool>,
+    /// 面板行：字是红的（“退出”）。
+    grave: Cell<bool>,
+    /// 菜单行右边的一行小字（那一行的快捷键）。
+    hint: RefCell<String>,
     /// 读屏念的话。没设就念标题。
     spoken: RefCell<Option<String>>,
 }
@@ -334,6 +334,8 @@ impl GlowButton {
             ticking: Cell::new(false),
             live: Cell::new(false),
             toggle: Cell::new(false),
+            grave: Cell::new(false),
+            hint: RefCell::new(String::new()),
             spoken: RefCell::new(None),
         });
         let outer = theme::inset(frame, -kind.margin());
@@ -349,30 +351,41 @@ impl GlowButton {
             this.setTarget(Some(target));
             this.setAction(Some(action));
         }
-        // 只在看得见的形状以内才算鼠标进来了。视图只挪位置、不改大小，所以这块区域不用重建。
+        this.track();
+        this
+    }
+
+    /// 只在看得见的形状以内才算鼠标进来了。大小变了（换了标题的胶囊按钮）要重新划一次。
+    fn track(&self) {
+        for area in self.trackingAreas().iter() {
+            self.removeTrackingArea(&area);
+        }
         let options = NSTrackingAreaOptions::MouseEnteredAndExited
             | NSTrackingAreaOptions::MouseMoved
             | NSTrackingAreaOptions::ActiveAlways;
-        let owner: &AnyObject = &this;
+        let owner: &AnyObject = self;
         // SAFETY: 所有者是这个视图自己，它实现了鼠标进出的两个方法；跟踪区域由视图留着。
         let area = unsafe {
             NSTrackingArea::initWithRect_options_owner_userInfo(
                 NSTrackingArea::alloc(),
-                this.reach(),
+                self.reach(),
                 options,
                 Some(owner),
                 None,
             )
         };
-        this.addTrackingArea(&area);
-        this
+        self.addTrackingArea(&area);
     }
 
     /// 把看得见的形状挪到 `frame`，大小也跟着（标题换了、字宽变了的文字链接要用）。
     pub fn place(&self, frame: NSRect) {
         let outer = theme::inset(frame, -self.ivars().kind.margin());
-        if self.frame() != outer {
+        let before = self.frame();
+        if before != outer {
             self.setFrame(outer);
+            if before.size != outer.size {
+                self.track();
+            }
         }
     }
 
@@ -411,6 +424,21 @@ impl GlowButton {
     }
 
     /// 面板行：右边带不带开关。
+    /// 面板行：字用红的。
+    pub fn set_grave(&self, grave: bool) {
+        if self.ivars().grave.replace(grave) != grave {
+            NSView::setNeedsDisplay(self, true);
+        }
+    }
+
+    /// 菜单行右边写一行小字（空的就是不写）。
+    pub fn set_hint(&self, hint: &str) {
+        if *self.ivars().hint.borrow() != hint {
+            hint.clone_into(&mut self.ivars().hint.borrow_mut());
+            NSView::setNeedsDisplay(self, true);
+        }
+    }
+
     pub fn set_toggle(&self, toggle: bool) {
         if self.ivars().toggle.replace(toggle) != toggle {
             NSView::setNeedsDisplay(self, true);
@@ -540,13 +568,12 @@ impl GlowButton {
         let rounded = |area: NSRect, radius: f64| {
             NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, radius, radius)
         };
+        let half = shape.size.height / 2.0;
         match self.ivars().kind {
-            Kind::Swatch => NSBezierPath::bezierPathWithOvalInRect(theme::inset(shape, -3.5)),
-            Kind::Row => rounded(shape, 9.0),
-            Kind::MenuRow => rounded(shape, 8.0),
-            Kind::Link | Kind::Plain => rounded(theme::inset(shape, -3.0), 5.0),
-            Kind::Switch => rounded(shape, 7.0),
-            Kind::Primary | Kind::Quiet | Kind::Danger => rounded(shape, self.corner(shape)),
+            Kind::Swatch => NSBezierPath::bezierPathWithOvalInRect(theme::inset(shape, -4.0)),
+            Kind::MenuRow => rounded(shape, half.min(15.0)),
+            Kind::Switch => rounded(theme::inset(shape, -2.0), half + 2.0),
+            _ => rounded(shape, half),
         }
     }
 
@@ -583,7 +610,7 @@ impl GlowButton {
 
     fn draw(&self) {
         let ivars = self.ivars();
-        let theme = Theme::of(self, 1.0);
+        let theme = Theme::of(self);
         let shape = self.shape();
         let enabled = self.isEnabled();
         let on = self.state() == NSControlStateValueOn;
@@ -613,13 +640,19 @@ impl GlowButton {
         let press = ivars.press.value();
         // 点完之后的那一下：`pulse` 从 0 走到 1。松开后略微弹过头再回位。
         let pulse = ivars.pulse.progress();
-        let bump = pulse.map_or(0.0, |at| {
-            (std::f64::consts::PI * (at * 2.4).min(1.0)).sin() * BOUNCE
-        });
         let scale = match ivars.kind {
-            Kind::Primary | Kind::Quiet | Kind::Danger => 1.0 - SINK * press + bump,
             Kind::Swatch => 1.0 - SWATCH_SINK * press,
-            _ => 1.0,
+            Kind::Switch | Kind::MenuRow => 1.0,
+            Kind::Row | Kind::Add => 1.0 - SINK * 0.6 * press,
+            _ => 1.0 - SINK * press,
+        };
+        let centered = |ink: &objc2_app_kit::NSColor, size: f64| {
+            theme::write_centered(
+                &title,
+                shape,
+                &theme::font(size, Weight::Medium, false),
+                ink,
+            );
         };
 
         theme::scaled(shape, scale, || match ivars.kind {
@@ -633,102 +666,144 @@ impl GlowButton {
                 theme::switch(track, slid, &theme, enabled);
                 let font = theme::font(13.0, Weight::Regular, false);
                 let size = theme::measure(&title, &font);
-                let ink = if level > 0.5 {
+                let ink = if on || level > 0.5 {
                     theme.text()
                 } else {
                     theme.secondary()
                 };
                 theme::write(
                     &title,
-                    track.origin.x + TRACK_WIDTH + 9.0,
+                    track.origin.x + TRACK_WIDTH + 8.0,
                     shape.origin.y + (shape.size.height - size.height) / 2.0,
                     &font,
                     &ink.colorWithAlphaComponent(dim),
                 );
             }
             Kind::Row => self.draw_row(&theme, shape, on, level, &title),
-            Kind::Link => {
-                let font = theme::font(12.5, Weight::Medium, false);
+            Kind::Add => {
+                if level > 0.0 {
+                    theme.hover(level).setFill();
+                    self.outline().fill();
+                }
+                let ink = if level > 0.5 {
+                    theme.text()
+                } else {
+                    theme.tertiary()
+                };
+                let (cx, cy) = (
+                    shape.origin.x + 19.0,
+                    shape.origin.y + shape.size.height / 2.0,
+                );
+                let circle = NSBezierPath::bezierPathWithOvalInRect(theme::rect(
+                    cx - 10.5,
+                    cy - 10.5,
+                    21.0,
+                    21.0,
+                ));
+                circle.setLineWidth(1.0);
+                theme.edge().setStroke();
+                circle.stroke();
+                ink.setFill();
+                NSBezierPath::fillRect(theme::rect(cx - 4.0, cy - 0.6, 8.0, 1.2));
+                NSBezierPath::fillRect(theme::rect(cx - 0.6, cy - 4.0, 1.2, 8.0));
+                let font = theme::font(13.0, Weight::Medium, false);
                 let size = theme::measure(&title, &font);
-                let y = shape.origin.y + (shape.size.height - size.height) / 2.0;
+                theme::write(
+                    &title,
+                    shape.origin.x + 40.0,
+                    cy - size.height / 2.0,
+                    &font,
+                    &ink,
+                );
+            }
+            Kind::Link => {
+                // 一颗小灰胶囊。
+                theme.control().setFill();
+                self.outline().fill();
+                if level > 0.0 {
+                    theme.hover(level).setFill();
+                    self.outline().fill();
+                }
                 let ink = if level > 0.5 {
                     theme.text()
                 } else {
                     theme.secondary()
                 };
-                theme::write(&title, shape.origin.x, y, &font, &ink);
-                ink.colorWithAlphaComponent((0.30 + 0.45 * level) * dim)
-                    .setFill();
-                NSBezierPath::fillRect(theme::rect(
-                    shape.origin.x,
-                    y + size.height,
-                    size.width,
-                    1.0,
-                ));
+                centered(&ink.colorWithAlphaComponent(dim), 12.0);
             }
             Kind::Plain => {
                 let ink = if level > 0.5 {
-                    theme::solid(
-                        theme::shade(theme::DANGER, if theme.dark { 0.18 } else { -0.12 }),
-                        1.0,
-                    )
+                    theme::solid(theme::DANGER, 0.14 * level).setFill();
+                    self.outline().fill();
+                    theme.tone(theme::DANGER)
                 } else {
                     theme.tertiary()
                 };
-                theme::write_centered(
-                    &title,
-                    shape,
-                    &theme::font(13.0, Weight::Medium, false),
-                    &ink.colorWithAlphaComponent(dim),
-                );
+                centered(&ink.colorWithAlphaComponent(dim), 12.0);
             }
             Kind::Swatch => {
                 let tint = ivars.tint.get();
-                theme::orb(shape, tint, "", 0.0, true);
+                theme::solid(tint, 1.0).setFill();
+                NSBezierPath::bezierPathWithOvalInRect(shape).fill();
                 // 现在用的那个外面套一个圈：选中时从色块边上扩出来（略微冲过头再收回），换走时收回去。
                 // 鼠标停着的那个，圈淡淡地亮起来。
-                let ring = (0.95 * slid).max(0.50 * level);
+                let ring = slid.max(0.35 * level);
                 if ring > 0.0 {
-                    let out = 3.5 * theme::overshoot(slid).max(if level > 0.0 { 1.0 } else { 0.0 });
+                    let out =
+                        3.25 * theme::overshoot(slid).max(if level > 0.0 { 1.0 } else { 0.0 });
                     let path = NSBezierPath::bezierPathWithOvalInRect(theme::inset(shape, -out));
                     path.setLineWidth(1.5);
-                    theme::solid(tint, ring).setStroke();
+                    theme.text().colorWithAlphaComponent(ring).setStroke();
                     path.stroke();
                 }
             }
             Kind::MenuRow => {
-                // 当前行垫一层不带颜色的底，和系统菜单、Claude 自己的菜单一样；点着了先暗一下再亮回来。
+                // 当前行垫一层不带颜色的底；点着了先暗一下再亮回来。
                 let blink = pulse.map_or(1.0, |at| {
                     1.0 - 0.8 * (std::f64::consts::PI * (at * 2.2).min(1.0)).sin()
                 });
                 if level > 0.0 {
-                    let lit = level * blink;
-                    if theme.dark {
-                        theme::white(0.11 * lit).setFill();
-                    } else {
-                        theme::black(0.07 * lit).setFill();
-                    }
+                    theme
+                        .selected()
+                        .colorWithAlphaComponent(theme.selected().alphaComponent() * level * blink)
+                        .setFill();
                     self.outline().fill();
                 }
-                let ink = if enabled {
-                    theme.text()
-                } else {
+                let ink = if !enabled {
                     theme.tertiary()
+                } else if ivars.grave.get() {
+                    theme.tone(theme::DANGER)
+                } else {
+                    theme.text()
                 };
+                let font = theme::font(13.0, Weight::Regular, false);
+                let size = theme::measure(&title, &font);
                 theme::write(
                     &title,
                     shape.origin.x + 12.0,
-                    shape.origin.y + 7.5,
-                    &theme::font(13.0, Weight::Medium, false),
+                    shape.origin.y + (shape.size.height - size.height) / 2.0,
+                    &font,
                     &ink,
                 );
+                let hint = ivars.hint.borrow();
+                if !hint.is_empty() {
+                    let small = theme::mono(11.0, Weight::Regular);
+                    let size = theme::measure(&hint, &small);
+                    theme::write(
+                        &hint,
+                        shape.origin.x + shape.size.width - 12.0 - size.width,
+                        shape.origin.y + (shape.size.height - size.height) / 2.0,
+                        &small,
+                        &theme.tertiary(),
+                    );
+                }
                 if ivars.toggle.get() {
                     theme::switch(
                         theme::rect(
-                            shape.origin.x + shape.size.width - 42.0,
-                            shape.origin.y + 7.0,
-                            30.0,
-                            18.0,
+                            shape.origin.x + shape.size.width - TRACK_WIDTH - 10.0,
+                            shape.origin.y + (shape.size.height - TRACK_HEIGHT) / 2.0,
+                            TRACK_WIDTH,
+                            TRACK_HEIGHT,
                         ),
                         slid,
                         &theme,
@@ -736,9 +811,29 @@ impl GlowButton {
                     );
                 }
             }
-            Kind::Primary => self.draw_primary(shape, level, &title, dim, press, pulse),
+            Kind::Primary => self.draw_primary(&theme, shape, level, &title, dim, pulse),
             Kind::Quiet | Kind::Danger => {
-                self.draw_quiet(&theme, shape, level, &title, dim, press, pulse)
+                let danger = ivars.kind == Kind::Danger;
+                let path = self.outline();
+                theme.control().setFill();
+                path.fill();
+                if level > 0.0 {
+                    if danger {
+                        theme::solid(theme::DANGER, 0.14 * level).setFill();
+                    } else {
+                        theme.hover(level).setFill();
+                    }
+                    path.fill();
+                }
+                let rim = self.rim(shape);
+                theme.hairline().setStroke();
+                rim.stroke();
+                let ink = if danger {
+                    theme.tone(theme::DANGER)
+                } else {
+                    theme.text()
+                };
+                centered(&ink.colorWithAlphaComponent(dim), 13.0);
             }
         });
     }
@@ -750,24 +845,25 @@ impl GlowButton {
             theme.hover(level).setFill();
             self.outline().fill();
         }
+        let middle = shape.origin.y + shape.size.height / 2.0;
         theme::avatar(
-            theme::rect(shape.origin.x + 8.0, shape.origin.y + 7.0, 22.0, 22.0),
+            theme::rect(shape.origin.x + 8.0, middle - 11.0, 22.0, 22.0),
             ivars.tint.get(),
             title,
             true,
         );
-        let (ink, weight) = if chosen {
-            (theme.text(), Weight::Medium)
-        } else if level > 0.5 {
-            (theme.text(), Weight::Regular)
+        let ink = if chosen || level > 0.5 {
+            theme.text()
         } else {
-            (theme.secondary(), Weight::Regular)
+            theme.secondary()
         };
+        let font = theme::font(13.0, Weight::Medium, false);
+        let size = theme::measure(title, &font);
         theme::write(
             &theme::middle(title, 18),
             shape.origin.x + 40.0,
-            shape.origin.y + 9.0,
-            &theme::font(13.0, weight, false),
+            middle - size.height / 2.0,
+            &font,
             &ink,
         );
         // 在运行的，右边一个绿点。
@@ -775,174 +871,76 @@ impl GlowButton {
             theme::solid(theme::LIVE, 1.0).setFill();
             NSBezierPath::bezierPathWithOvalInRect(theme::rect(
                 shape.origin.x + shape.size.width - 18.0,
-                shape.origin.y + 14.5,
-                7.0,
-                7.0,
+                middle - 3.0,
+                6.0,
+                6.0,
             ))
             .fill();
         }
     }
 
-    /// 主要的那个：一块实心的颜色，底下一道浅影子，上沿一道细高光。
+    /// 主要的那个：一块白胶囊配深色的字（浅色外观里反过来），右边一个小箭头。
+    /// 鼠标停着箭头往右挪一点；点完之后箭头飞出去，再从左边回来。
     fn draw_primary(
-        &self,
-        shape: NSRect,
-        level: f64,
-        title: &str,
-        dim: f64,
-        press: f64,
-        pulse: Option<f64>,
-    ) {
-        let tint = self.ivars().tint.get();
-        let path = self.outline();
-        let fade = pulse.map_or(0.0, |at| (1.0 - at) * (1.0 - at));
-        if self.isEnabled() {
-            // 影子按下去就收起来：像是被按到了面上。
-            theme::with_shadow(
-                0.30 * (1.0 - 0.6 * press),
-                4.0 - 2.0 * press,
-                1.5 - press,
-                || {
-                    theme::solid(tint, 1.0).setFill();
-                    path.fill();
-                },
-            );
-            let top = theme::solid(theme::shade(tint, 0.07), 1.0);
-            let bottom = theme::solid(theme::shade(tint, -0.07), 1.0);
-            if let Some(gradient) =
-                NSGradient::initWithStartingColor_endingColor(NSGradient::alloc(), &top, &bottom)
-            {
-                gradient.drawInBezierPath_angle(&path, 90.0);
-            }
-        } else {
-            theme::solid(tint, 0.4).setFill();
-            path.fill();
-        }
-        // 鼠标停着亮一点，点完亮一下，按着暗一点。
-        let lift = 0.06 * level + 0.09 * fade;
-        if lift > 0.0 {
-            theme::white(lift).setFill();
-            path.fill();
-        }
-        if press > 0.0 {
-            theme::black(0.13 * press).setFill();
-            path.fill();
-        }
-        // 指针底下一小团很淡的光，跟着指针走。
-        if level > 0.0
-            && let Some(at) = self.ivars().pointer.get()
-        {
-            theme::spot(&path, at, shape.size.width * 0.42, WHITE, 0.15 * level);
-        }
-        let rim = self.rim(shape);
-        theme::white(0.16 * dim).setStroke();
-        rim.stroke();
-        self.edge_light(shape, WHITE, level, pulse, 0.85);
-        let ink = if tint.is_light() {
-            theme::black(0.85 * dim)
-        } else {
-            theme::white(dim)
-        };
-        theme::write_centered(
-            title,
-            shape,
-            &theme::font(13.0, Weight::Semibold, false),
-            &ink,
-        );
-    }
-
-    /// 不强调的和危险的：一块不带颜色的底加一道细边。危险的字是红的，鼠标停上去底色带一点红。
-    #[allow(clippy::too_many_arguments)]
-    fn draw_quiet(
         &self,
         theme: &Theme,
         shape: NSRect,
         level: f64,
         title: &str,
         dim: f64,
-        press: f64,
         pulse: Option<f64>,
     ) {
-        let danger = self.ivars().kind == Kind::Danger;
         let path = self.outline();
-        theme.control().setFill();
-        path.fill();
-        if level > 0.0 {
-            if danger {
-                theme::solid(theme::DANGER, 0.13 * level).setFill();
-            } else {
-                theme.hover(level).setFill();
-            }
-            path.fill();
-        }
-        if press > 0.0 {
-            theme.hover(1.4 * press).setFill();
-            path.fill();
-        }
-        let rim = self.rim(shape);
-        theme.hairline().setStroke();
-        rim.stroke();
-        // 边上的光：深色外观里是白的，浅色外观里是一道深色的笔触；危险的是红的。
-        let (light, strength) = if danger {
-            (theme::DANGER, 0.80)
-        } else if theme.dark {
-            (WHITE, 0.62)
-        } else {
-            (Color::rgb(0x3d, 0x39, 0x29), 0.42)
+        let grey = |value: f64| {
+            objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(value, value, value, dim)
         };
-        self.edge_light(shape, light, level, pulse, strength);
-        let ink = if danger {
-            theme::solid(
-                theme::shade(theme::DANGER, if theme.dark { 0.18 } else { -0.12 }),
-                1.0,
-            )
+        // 上沿和下沿的灰度。鼠标停着的时候下沿提亮一点。
+        let (top, bottom) = if theme.dark {
+            (1.0, 0.87 + 0.07 * level)
         } else {
-            theme.text()
+            (0.20 + 0.05 * level, 0.09 + 0.05 * level)
         };
-        theme::write_centered(
-            title,
-            shape,
-            &theme::font(13.0, Weight::Semibold, false),
-            &ink.colorWithAlphaComponent(dim),
-        );
-    }
-
-    /// 边上的光。鼠标停着时，离指针近的那一段边亮起来，跟着指针走；
-    /// 点完之后，两点光从点的地方沿着边向两头跑开，绕到对面碰头，一路褪掉。
-    fn edge_light(
-        &self,
-        shape: NSRect,
-        color: Color,
-        level: f64,
-        pulse: Option<f64>,
-        strength: f64,
-    ) {
-        let ivars = self.ivars();
-        let ring = theme::ring(shape, self.corner(shape), 1.25);
-        if level > 0.0
-            && let Some(at) = ivars.pointer.get()
-        {
-            theme::spot(&ring, at, EDGE_REACH, color, strength * level);
+        theme::with_shadow(0.35 * dim, 2.0, 1.0, || {
+            grey(bottom).setFill();
+            path.fill();
+        });
+        if let Some(gradient) = NSGradient::initWithStartingColor_endingColor(
+            NSGradient::alloc(),
+            &grey(top),
+            &grey(bottom),
+        ) {
+            gradient.drawInBezierPath_angle(&path, 90.0);
         }
-        if let Some(at) = pulse {
-            let half = shape.size.width + shape.size.height;
-            let start = (ivars.at.get() - shape.origin.x).clamp(0.0, shape.size.width);
-            let gone = half * (1.0 - (1.0 - at).powi(3));
-            let alpha = strength * 1.15 * (1.0 - at).powf(1.5);
-            for s in [start + gone, start - gone] {
-                theme::spot(&ring, theme::along(shape, s), GLINT_REACH, color, alpha);
-            }
-        }
-    }
-
-    /// 这种按钮的圆角有多大。
-    fn corner(&self, shape: NSRect) -> f64 {
-        (shape.size.height / 2.0).min(RADIUS)
+        let ink = theme.inverse().colorWithAlphaComponent(dim);
+        let font = theme::font(13.0, Weight::Medium, false);
+        let size = theme::measure(title, &font);
+        let (gap, arrow) = (7.0, 9.0);
+        let x = shape.origin.x + (shape.size.width - size.width - gap - arrow) / 2.0;
+        let middle = shape.origin.y + shape.size.height / 2.0;
+        theme::write(title, x, middle - size.height / 2.0, &font, &ink);
+        // 箭头：平时停在字后面；点完往右飞出去、褪掉，再从左边一点的地方滑回来、显出来。
+        let (shift, alpha) = match pulse {
+            Some(at) if at < 0.45 => (14.0 * at / 0.45, 1.0 - at / 0.45),
+            Some(at) => (-8.0 * (1.0 - (at - 0.45) / 0.55), (at - 0.45) / 0.55),
+            None => (2.0 * level, 1.0),
+        };
+        let left = x + size.width + gap + shift;
+        let line = NSBezierPath::bezierPath();
+        line.moveToPoint(NSPoint::new(left, middle));
+        line.lineToPoint(NSPoint::new(left + arrow - 1.0, middle));
+        line.moveToPoint(NSPoint::new(left + arrow - 4.5, middle - 3.5));
+        line.lineToPoint(NSPoint::new(left + arrow - 1.0, middle));
+        line.lineToPoint(NSPoint::new(left + arrow - 4.5, middle + 3.5));
+        line.setLineWidth(1.5);
+        line.setLineCapStyle(objc2_app_kit::NSLineCapStyle::Round);
+        line.setLineJoinStyle(objc2_app_kit::NSLineJoinStyle::Round);
+        ink.colorWithAlphaComponent(alpha * dim).setStroke();
+        line.stroke();
     }
 
     /// 贴着边里面的那道细线。
     fn rim(&self, shape: NSRect) -> Retained<NSBezierPath> {
-        let radius = self.corner(shape) - 0.5;
+        let radius = shape.size.height / 2.0 - 0.5;
         let rim = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
             theme::inset(shape, 0.5),
             radius,
