@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -396,12 +397,23 @@ impl Face {
     }
 }
 
+/// 新系统上菜单栏项画在别的进程里，所以点它的那一下既会作为“别处的点击”报给全局监听，
+/// 又会作为按钮动作送到我们这里，谁先到不一定。两件事隔得比这还近，就当是同一下点击。
+const SAME_CLICK: Duration = Duration::from_millis(300);
+
+fn recent(at: Option<Instant>) -> bool {
+    at.is_some_and(|at| at.elapsed() < SAME_CLICK)
+}
+
 /// 弹出来的那块面板：一个不抢焦点的小窗口，底下是系统的毛玻璃，上面是自己画的内容。
 struct Panel {
     window: Retained<NSPanel>,
     face: Retained<Face>,
     /// 面板开着的时候，盯着“在别处点了一下”的那个监视器。
     watch: RefCell<Option<Retained<AnyObject>>>,
+    /// 刚摆出来的时刻、刚被“在别处点了一下”收起来的时刻。见 `SAME_CLICK`。
+    opened: Cell<Option<Instant>>,
+    dismissed: Cell<Option<Instant>>,
     /// 半透明程度记在哪个根目录下面。
     root: Option<PathBuf>,
 }
@@ -460,12 +472,23 @@ impl Panel {
             window,
             face,
             watch: RefCell::new(None),
+            opened: Cell::new(None),
+            dismissed: Cell::new(None),
             root,
         })
     }
 
     fn is_open(&self) -> bool {
         self.window.isVisible()
+    }
+
+    /// 点菜单栏项时该做什么：开着就收；刚被同一下点击收掉的，就别再摆出来。
+    fn wants_open(&self) -> bool {
+        if self.is_open() {
+            self.close();
+            return false;
+        }
+        !recent(self.dismissed.take())
     }
 
     /// 摆到菜单栏项的正下方。`anchor` 是菜单栏项在屏幕上的位置，`screen` 是那块屏幕能用的范围。
@@ -484,14 +507,19 @@ impl Panel {
         self.face.ivars().hover.set(None);
         self.face.setNeedsDisplay(true);
         self.window.orderFrontRegardless();
+        self.opened.set(Some(Instant::now()));
 
         // 在别处（别的应用、桌面、别人的菜单栏项）点了一下：收起来，和菜单一样。
-        // 点我们自己的东西不会走到这里。
+        // 点面板自己不会走到这里；点我们的菜单栏项却会（见 `SAME_CLICK`）。
         if self.watch.borrow().is_none() {
             let me = Rc::downgrade(self);
             let block = RcBlock::new(move |_: NonNull<NSEvent>| {
                 if let Some(me) = me.upgrade() {
-                    me.close();
+                    // 就是把面板点出来的那一下：不算“在别处点”。
+                    if !recent(me.opened.get()) {
+                        me.dismissed.set(Some(Instant::now()));
+                        me.close();
+                    }
                 }
             });
             let mask = NSEventMask::LeftMouseDown
@@ -698,8 +726,7 @@ impl Status {
                 let Some(panel) = toggled.upgrade() else {
                     return;
                 };
-                if panel.is_open() {
-                    panel.close();
+                if !panel.wants_open() {
                     return;
                 }
                 // 先让叠加层把内容算好交过来，再摆出来。
