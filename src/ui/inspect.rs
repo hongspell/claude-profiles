@@ -36,6 +36,19 @@ pub fn run(words: &[&str]) -> Option<ExitCode> {
             report(done, Path::new(out))
         }
         ["render", "manager", look, out] => render_manager(look, Path::new(out)),
+        // 读一个数据目录里的用量，照管理窗口会显示的样子说出来。只读。
+        ["usage", folder] => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| {
+                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                });
+            match crate::usage::read(Path::new(folder), now) {
+                Some(usage) => println!("{usage:?}\nas of {}", crate::usage::ago(now, usage.at_ms)),
+                None => println!("No usage recorded there"),
+            }
+            ExitCode::SUCCESS
+        }
         ["render", "icon", out] => {
             use objc2_app_kit::NSApplicationActivationPolicy;
             let _started = super::start(NSApplicationActivationPolicy::Accessory)?;

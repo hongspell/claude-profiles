@@ -23,6 +23,8 @@ path = "src/ui_main.rs"
 
 [dependencies]
 libc = "0.2.191"
+# 只用来解开 Claude 缓存里那份 zstd 压着的用量回答（重置时间在里面）。纯 Rust、只开解压，不带别的依赖。
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 # 界面只用 objc2 系列直接调 AppKit。只开用到的类，免得把整个 AppKit 的绑定都编进来。
 block2 = "0.6.2"
 objc2 = "0.6.5"

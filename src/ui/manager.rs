@@ -36,7 +36,7 @@ use crate::manager::CLI;
 use crate::procs;
 use crate::profile::{self, NameError, Places, Profile};
 use crate::tools;
-use crate::usage::Usage;
+use crate::usage::{Usage, Window};
 use crate::wrapper;
 
 const WIDTH: f64 = 880.0;
@@ -129,6 +129,8 @@ struct Model {
     note: String,
     /// 正在等人按下要当快捷键的那组键。
     recording: bool,
+    /// 现在是第几分钟。“多久以前”“还有多久”跟着它走：过一分钟就重画一次。
+    minute: u64,
 }
 
 /// 人做了什么。
@@ -248,6 +250,25 @@ fn usage_text(percent: Option<u8>, usage: Option<Usage>, now_ms: u64) -> String 
     }
 }
 
+/// 用量卡片上那句“什么时候重置”。不知道就不写。
+fn reset_text(window: Window, now_ms: u64) -> String {
+    match window {
+        Window::Unknown => String::new(),
+        Window::Until { at_ms, guessed } => format!(
+            "resets in {}{}",
+            if guessed { "~" } else { "" },
+            crate::usage::left(now_ms, at_ms)
+        ),
+        Window::Over { next_ms: None } => "reset since".to_owned(),
+        Window::Over {
+            next_ms: Some(next),
+        } => format!(
+            "reset since · next in ~{}",
+            crate::usage::left(now_ms, next)
+        ),
+    }
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -302,14 +323,21 @@ fn keys_of(code: u16, flags: NSEventModifierFlags) -> Shortcut {
     }
 }
 
-/// 两张用量卡片各自的标题和百分数。
-fn usage_cards(entry: &Entry) -> [(&'static str, Option<u8>); 2] {
+/// 两张用量卡片各自的标题、百分数，和这一轮什么时候到头。
+fn usage_cards(entry: &Entry) -> [(&'static str, Option<u8>, Window); 2] {
+    let usage = entry.usage;
+    let window = |pick: fn(Usage) -> Window| usage.map_or(Window::Unknown, pick);
     [
         (
             "5-hour limit",
-            entry.usage.and_then(|usage| usage.five_hour),
+            usage.and_then(|usage| usage.five_hour),
+            window(|usage| usage.five_hour_window),
         ),
-        ("Weekly limit", entry.usage.and_then(|usage| usage.weekly)),
+        (
+            "Weekly limit",
+            usage.and_then(|usage| usage.weekly),
+            window(|usage| usage.weekly_window),
+        ),
     ]
 }
 
@@ -365,8 +393,12 @@ fn spoken(model: &Model) -> Vec<(String, NSRect)> {
         rect(LEFT + 58.0, HEAD_Y + 31.0, 240.0, 20.0),
     ));
     let now = now_ms();
-    for (index, (label, percent)) in usage_cards(entry).into_iter().enumerate() {
-        let value = usage_text(percent, entry.usage, now).replace("  ·  ", ", ");
+    for (index, (label, percent, window)) in usage_cards(entry).into_iter().enumerate() {
+        let mut value = usage_text(percent, entry.usage, now).replace("  ·  ", ", ");
+        let reset = reset_text(window, now);
+        if percent.is_some() && !reset.is_empty() {
+            value = format!("{value}, {reset}");
+        }
         said.push((format!("{label}: {value}"), usage_rect(index)));
     }
     let line = |line: usize, width: f64| rect(LEFT + PAD, set_y(line) + 12.0, width, 20.0);
@@ -437,6 +469,7 @@ fn version_text(copy: &Bundle, original: &Bundle) -> String {
 fn read_entries(places: &Places) -> Vec<Entry> {
     let running = procs::claude_mains();
     let original = Bundle::read(&places.original);
+    let now = now_ms();
     wrapper::names(places)
         .into_iter()
         .filter_map(|name| {
@@ -449,7 +482,7 @@ fn read_entries(places: &Places) -> Vec<Entry> {
                     .find(|main| main.uses(&folder))
                     .map(|main| main.pid),
                 version: version_text(&Bundle::read(&profile.copy_path()), &original),
-                usage: crate::usage::read(&folder),
+                usage: crate::usage::read(&folder, now),
                 size: String::new(),
                 folder,
                 name,
@@ -831,12 +864,20 @@ impl Canvas {
         // 用量：两张卡片，大号的数，底下一排刻度。
         let grow = ivars.count.progress().unwrap_or(1.0);
         let now = now_ms();
-        for (index, (label, percent)) in usage_cards(entry).into_iter().enumerate() {
+        for (index, (label, percent, window)) in usage_cards(entry).into_iter().enumerate() {
             let age = match (percent, entry.usage) {
                 (Some(_), Some(usage)) => crate::usage::ago(now, usage.at_ms),
                 _ => String::new(),
             };
-            draw_usage(&theme, usage_rect(index), label, percent, &age, grow);
+            let reset = reset_text(window, now);
+            draw_usage(
+                &theme,
+                usage_rect(index),
+                label,
+                percent,
+                [&age, &reset],
+                grow,
+            );
         }
 
         // 设置：一行一行的，行与行之间一道细线。色块、开关、小按钮是真的控件，盖在上面。
@@ -919,7 +960,14 @@ fn card(theme: &Theme, area: NSRect) {
 }
 
 /// 一张用量卡片。`grow` 是数上去的进度（0 到 1），不在数就是 1。
-fn draw_usage(theme: &Theme, area: NSRect, label: &str, percent: Option<u8>, age: &str, grow: f64) {
+fn draw_usage(
+    theme: &Theme,
+    area: NSRect,
+    label: &str,
+    percent: Option<u8>,
+    [age, reset]: [&str; 2],
+    grow: f64,
+) {
     card(theme, area);
     let (x, y) = (area.origin.x + PAD, area.origin.y);
     let wide = area.size.width - 2.0 * PAD;
@@ -957,6 +1005,15 @@ fn draw_usage(theme: &Theme, area: NSRect, label: &str, percent: Option<u8>, age
                 x + across + 3.0,
                 y + 33.0 + big.ascender() - unit.ascender(),
                 &unit,
+                &theme.secondary(),
+            );
+            // 什么时候重置：靠右，和大号的数落在同一条基线上。
+            let note = theme::font(12.0, Weight::Regular, false);
+            theme::write(
+                reset,
+                x + wide - theme::measure(reset, &note).width,
+                y + 33.0 + big.ascender() - note.ascender(),
+                &note,
                 &theme.secondary(),
             );
         }
@@ -1431,6 +1488,7 @@ impl Manager {
             selected,
             note,
             recording,
+            minute: now_ms() / 60_000,
         });
         // 快捷键那一行的小按钮：叫什么跟着状态走，字有多宽就占多宽，靠右。
         let title = record_title(
@@ -2145,6 +2203,14 @@ fn samples(count: usize) -> Vec<Entry> {
             five_hour: Some(39),
             weekly: Some(92),
             at_ms: now_ms().saturating_sub(3 * 3_600_000),
+            five_hour_window: Window::Until {
+                at_ms: now_ms() + 138 * 60_000,
+                guessed: false,
+            },
+            weekly_window: Window::Until {
+                at_ms: now_ms() + (2 * 24 + 4) * 3_600_000 + 60_000,
+                guessed: false,
+            },
         }),
         size: String::new(),
     };
@@ -2226,6 +2292,7 @@ mod tests {
             selected: 0,
             note: "Opening work…".to_owned(),
             recording: false,
+            minute: 0,
         };
         let said: Vec<String> = spoken(&model).into_iter().map(|(text, _)| text).collect();
         for wanted in [

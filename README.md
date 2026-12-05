@@ -69,8 +69,9 @@ claude-profiles manager install
 旁边一小块预览照着现在的设置画出窗口边框、名字标签和菜单栏徽标的样子；最底下一行小字是版本、占用大小和创建日期。
 列表末尾的 **New profile** 新建，**Open / Bring to Front** 启动或切到前台，**Quit** 请它退出，**Delete profile…** 删除（可以选连数据一起删）。
 
-- **用量**：5 小时额度和每周额度各用了百分之几。数字是 Claude 自己记在数据目录里的，这里只是读出来（不联网），
-  所以写着“多久以前的数”；没登录过的 profile 没有。
+- **用量**：5 小时额度和每周额度各用了百分之几、还有多久重置。数字是 Claude 自己记在数据目录里的，这里只是读出来（不联网），
+  所以写着“多久以前的数”；没登录过的 profile 没有。那份数太旧、重置时间已经过了的话，会写 `reset since`（之后已经重置过），
+  每周额度还会按 7 天一轮推算下一次（带 `~` 的是推算值）。
 - **快捷键**：点 **Record** 再按一组键（字母、数字、空格要带 `⌘` `⌃` `⌥` 之一，`F1`–`F12` 可以单独用），
   以后在任何程序里按它，都把这个 profile 的 Claude 切到前台。只在它运行着的时候管用；不需要任何隐私权限。
 不装它也行，下面的命令做的是同样的事；`claude-profiles manager` 可以不装直接打开窗口。
@@ -235,6 +236,7 @@ cargo clippy --release --all-targets -- -D warnings
 
 代码约定：`unsafe` 只出现在 `src/ffi.rs` 和 `src/ui/`；界面只用 [objc2](https://github.com/madsmtm/objc2) 系列 crate
 直接调 AppKit；运行期代码不对系统调用的结果 `unwrap`。
+除此之外只多一个纯 Rust 的 zstd 解码器（[ruzstd](https://github.com/KillingSpark/zstd-rs)），用来读 Claude 缓存里的重置时间。
 
 ## English
 
@@ -251,7 +253,7 @@ output and the logs are all in English.
 - **Isolated accounts** – every profile has its own data directory, so sign-ins never mix.
 - **One Dock icon per profile** – a tiny wrapper app you drag into the Dock; clicking it starts the profile or brings it to the front.
 - **A manager window** – see every profile, create, open, quit, recolour and delete with a click (`claude-profiles manager install`).
-  It also shows each profile's 5-hour and weekly usage (read from Claude's own local file, no network), its size on disk and when it was created.
+  It also shows each profile's 5-hour and weekly usage and when each resets (read from Claude's own local files, no network), its size on disk and when it was created.
 - **A global shortcut per profile** – record a key combination in the manager (or `profile set <name> shortcut ctrl+opt+1`)
   and press it anywhere to bring that profile's Claude to the front. No privacy permission needed.
 - **Menu bar badge** – click it to open the manager on that profile; right-click for a small panel with the border and label switches, Bring to Front and Quit.
