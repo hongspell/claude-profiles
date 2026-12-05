@@ -531,7 +531,7 @@ fn hear_from(out: ChildStdout, mut warn: impl FnMut(&str)) -> Verdict {
 fn from_wrapper(me: &Path) -> ExitCode {
     let conf = match wrapper::read_conf(me) {
         Ok(conf) => conf,
-        Err(e) => return alert("这个 profile 启动不了", &e, None),
+        Err(e) => return alert("This profile can't start", &e, None),
     };
     let name = &conf.name;
     let log = Log::for_profile(&conf.places, name);
@@ -546,8 +546,8 @@ fn from_wrapper(me: &Path) -> ExitCode {
     };
     log.line(format_args!("从包装应用启动没有成，弹出提示：{why}"));
     alert(
-        &format!("{name}：启动出了问题"),
-        &format!("{why}\n\n日志：{}", log.path().display()),
+        &format!("{name} couldn't start"),
+        &format!("{why}\n\nLog: {}", log.path().display()),
         Some(&log),
     )
 }

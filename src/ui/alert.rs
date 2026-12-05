@@ -33,7 +33,7 @@ pub fn show(
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(text));
-    alert.addButtonWithTitle(&NSString::from_str("好"));
+    alert.addButtonWithTitle(&NSString::from_str("OK"));
     if let Some(second) = second_button {
         alert.addButtonWithTitle(&NSString::from_str(second));
     }

@@ -405,6 +405,10 @@ impl Overlay {
                     self.mtm,
                     look::letter(&self.config.name),
                     &format!("profile-{}", self.config.name),
+                    self.config
+                        .places
+                        .as_ref()
+                        .map(|places| places.root.clone()),
                     move || {
                         if let Some(this) = opening.upgrade() {
                             this.refresh_status();

@@ -10,11 +10,13 @@ pub mod border;
 pub mod chooser;
 pub mod demo;
 pub mod forward;
+pub mod glow;
 pub mod inspect;
 pub mod links;
 pub mod manager;
 pub mod overlay;
 pub mod status;
+pub mod theme;
 pub mod windows;
 
 use std::ptr::NonNull;

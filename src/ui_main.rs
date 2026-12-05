@@ -187,7 +187,7 @@ fn alert(title: &str, text: &str, log: Option<&Path>) -> ExitCode {
     let secs = std::env::var(ENV_ALERT_SECS)
         .ok()
         .and_then(|secs| secs.parse().ok());
-    let answer = ui::alert::show(title, text, log.map(|_| "打开日志"), secs);
+    let answer = ui::alert::show(title, text, log.map(|_| "Open Log"), secs);
     if let Some(path) = log {
         let log = Log::at(path);
         log.line(format_args!(

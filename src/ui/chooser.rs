@@ -86,10 +86,10 @@ fn build(mtm: MainThreadMarker, question: &Question) -> Built {
         }
         list.selectItemAtIndex(default as isize);
         alert.setAccessoryView(Some(&list));
-        alert.addButtonWithTitle(&NSString::from_str("打开"));
+        alert.addButtonWithTitle(&NSString::from_str("Open"));
         popup = Some(list);
     }
-    let cancel = alert.addButtonWithTitle(&NSString::from_str("取消"));
+    let cancel = alert.addButtonWithTitle(&NSString::from_str("Cancel"));
     cancel.setKeyEquivalent(&NSString::from_str(ESCAPE));
     let cancel_at = alert.buttons().len() - 1;
     Built {

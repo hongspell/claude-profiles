@@ -184,8 +184,8 @@ impl Forwarder {
             Err(why) => {
                 log.line(format_args!("链接 {shown} → {} 没递到：{why}", dest.label));
                 let _ = alert::show(
-                    "这条链接没能交给 Claude",
-                    &format!("{shown}\n\n要交给：{}\n原因：{why}", dest.label),
+                    "This link couldn't be handed to Claude",
+                    &format!("{shown}\n\nMeant for: {}\nReason: {why}", dest.label),
                     None,
                     self.config.auto_close,
                 );
@@ -224,12 +224,14 @@ impl Forwarder {
         let options: Vec<String> = dests.iter().map(|dest| dest.label.clone()).collect();
         let starting = dests.iter().all(|dest| dest.target.pid().is_none());
         let detail = if starting {
-            format!("{shown}\n\n现在没有 Claude 在运行，选中的那个会先被启动。")
+            format!(
+                "{shown}\n\nNo Claude is running right now. The one you pick will be started first."
+            )
         } else {
             shown.to_owned()
         };
         let question = chooser::Question {
-            title: "用哪个 Claude 打开这条链接？",
+            title: "Open this link with which Claude?",
             detail: &detail,
             options: &options,
             default,

@@ -17,36 +17,41 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceCustomization,
     NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy,
-    NSBackingStoreType, NSBezierPath, NSButton, NSColor, NSControlStateValueOff,
-    NSControlStateValueOn, NSEvent, NSFont, NSFontAttributeName, NSFontWeightBold,
-    NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSMenu, NSMenuItem,
-    NSResponder, NSStringDrawing, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSBezierPath, NSButton, NSColor,
+    NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSMenu, NSMenuItem, NSResponder,
+    NSSlider, NSTextField, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSString};
 
+use super::glow::{GlowButton, Kind};
+use super::theme::{self, Theme, Weight, rect};
 use crate::bundle::Bundle;
-use crate::look::{self, Color, Look, PALETTE};
+use crate::look::{self, Look, PALETTE};
 use crate::manager::CLI;
 use crate::procs;
 use crate::profile::{self, NameError, Places, Profile};
 use crate::tools;
 use crate::wrapper;
 
-const WIDTH: f64 = 780.0;
-const HEIGHT: f64 = 500.0;
+const WIDTH: f64 = 860.0;
+const HEIGHT: f64 = 560.0;
 /// 左边列表那一栏的宽度。
-const SIDE: f64 = 220.0;
+const SIDE: f64 = 232.0;
 /// 右边详情的左右边界。
-const LEFT: f64 = SIDE + 32.0;
-const RIGHT: f64 = WIDTH - 32.0;
-const ROW_TOP: f64 = 46.0;
-const ROW_STEP: f64 = 36.0;
-/// 详情里那几行信息从哪开始、每行多高、值从哪开始写。
-const INFO_TOP: f64 = 124.0;
-const INFO_STEP: f64 = 44.0;
-const VALUE: f64 = LEFT + 120.0;
-const SWATCH: f64 = 20.0;
-const SWATCH_STEP: f64 = 30.0;
+const LEFT: f64 = SIDE + 36.0;
+const RIGHT: f64 = WIDTH - 36.0;
+/// 列表的第一行从哪开始。上面留给标题栏（标题栏是透明的，窗口内容一直铺到顶）和“Profiles”这个小标题。
+const ROW_TOP: f64 = 84.0;
+const ROW_STEP: f64 = 40.0;
+/// 详情里那张卡片从哪开始、里面每行多高、行里的标签和值从哪开始写。
+const INFO_TOP: f64 = 150.0;
+const INFO_STEP: f64 = 48.0;
+const INFO_LINES: usize = 5;
+const LABEL: f64 = LEFT + 18.0;
+const VALUE: f64 = LEFT + 150.0;
+const SWATCH: f64 = 22.0;
+const SWATCH_STEP: f64 = 33.0;
 /// 多久重读一次磁盘和进程表、看一次交出去的命令做完没有。
 const TICK_SECS: f64 = 0.5;
 
@@ -74,6 +79,8 @@ struct Model {
     selected: usize,
     /// 正在做的事（“Creating…”），没有就是空的。
     note: String,
+    /// 表面那层颜色有多不透明。
+    opacity: f64,
 }
 
 /// 人做了什么。
@@ -91,10 +98,8 @@ enum Act {
     Menu,
     Delete,
     Create,
-}
-
-fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
-    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+    /// 拖了半透明程度的滑块。
+    Opacity,
 }
 
 fn inside(area: NSRect, at: NSPoint) -> bool {
@@ -106,9 +111,9 @@ fn inside(area: NSRect, at: NSPoint) -> bool {
 
 fn row_rect(index: usize) -> NSRect {
     rect(
-        10.0,
+        12.0,
         ROW_TOP + (index as f64) * ROW_STEP,
-        SIDE - 20.0,
+        SIDE - 24.0,
         ROW_STEP - 4.0,
     )
 }
@@ -222,88 +227,6 @@ fn read_entries(places: &Places) -> Vec<Entry> {
         .collect()
 }
 
-fn ns_color(color: Color) -> Retained<NSColor> {
-    NSColor::colorWithSRGBRed_green_blue_alpha(
-        f64::from(color.r) / 255.0,
-        f64::from(color.g) / 255.0,
-        f64::from(color.b) / 255.0,
-        1.0,
-    )
-}
-
-#[derive(Clone, Copy)]
-enum Weight {
-    Regular,
-    Semibold,
-    Bold,
-}
-
-fn attributes(
-    size: f64,
-    weight: Weight,
-    color: &NSColor,
-) -> Retained<NSDictionary<NSString, AnyObject>> {
-    // SAFETY: AppKit 导出的常量，只是几个数。
-    let weight = unsafe {
-        match weight {
-            Weight::Regular => NSFontWeightRegular,
-            Weight::Semibold => NSFontWeightSemibold,
-            Weight::Bold => NSFontWeightBold,
-        }
-    };
-    let font = NSFont::systemFontOfSize_weight(size, weight);
-    let font: &AnyObject = &font;
-    let color: &AnyObject = color;
-    // SAFETY: AppKit 导出的两个常量字符串，进程存续期间一直有效。
-    let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
-    NSDictionary::from_slices(&keys, &[font, color])
-}
-
-fn measure(text: &str, size: f64, weight: Weight) -> NSSize {
-    let attributes = attributes(size, weight, &NSColor::labelColor());
-    // SAFETY: 属性字典里的键和值的类型是这个方法要的（字体、颜色）。
-    unsafe { NSString::from_str(text).sizeWithAttributes(Some(&attributes)) }
-}
-
-/// 在 `(x, y)`（字的左上角）写一行字。只在画图的时候调。
-fn write(text: &str, x: f64, y: f64, size: f64, weight: Weight, color: &NSColor) {
-    let attributes = attributes(size, weight, color);
-    // SAFETY: 属性字典里的键和值的类型是这个方法要的；调用方正在 `drawRect:` 里，有当前的绘图上下文。
-    unsafe {
-        NSString::from_str(text).drawAtPoint_withAttributes(NSPoint::new(x, y), Some(&attributes));
-    }
-}
-
-/// 画一个带颜色的圆点，中间写名字里的第一个英文字母或数字（没有就空着）。和菜单栏徽标是同一个样子。
-fn disc(area: NSRect, color: Color, name: &str) {
-    ns_color(color).setFill();
-    NSBezierPath::bezierPathWithOvalInRect(area).fill();
-    let letter = look::letter(name);
-    if letter.is_empty() {
-        return;
-    }
-    let size = area.size.width * 0.52;
-    let ink = if color.is_light() {
-        NSColor::blackColor()
-    } else {
-        NSColor::whiteColor()
-    };
-    let taken = measure(&letter, size, Weight::Semibold);
-    write(
-        &letter,
-        area.origin.x + (area.size.width - taken.width) / 2.0,
-        area.origin.y + (area.size.height - taken.height) / 2.0,
-        size,
-        Weight::Semibold,
-        &ink,
-    );
-}
-
-fn line(y: f64) {
-    NSColor::separatorColor().setFill();
-    NSBezierPath::fillRect(rect(LEFT, y, RIGHT - LEFT, 1.0));
-}
-
 /// 人做了什么要告诉谁。窗口和控件先建，管它们的那个对象后建，所以先留一个空位。
 type Slot = Rc<RefCell<Option<Rc<Manager>>>>;
 
@@ -372,61 +295,86 @@ impl Canvas {
 
     fn draw(&self) {
         let model = self.ivars().model.borrow();
-        NSColor::windowBackgroundColor().setFill();
-        NSBezierPath::fillRect(self.bounds());
+        let theme = Theme::of(self, model.opacity);
+        let body = |size: f64, weight: Weight| theme::font(size, weight, false);
 
-        // 左边一栏：底色深一点，右边一条线。
-        NSColor::quaternaryLabelColor().setFill();
+        theme.surface().setFill();
+        NSBezierPath::fillRect(rect(SIDE, 0.0, WIDTH - SIDE, HEIGHT));
+        theme.sidebar().setFill();
         NSBezierPath::fillRect(rect(0.0, 0.0, SIDE, HEIGHT));
-        NSColor::separatorColor().setFill();
+        theme.hairline().setFill();
         NSBezierPath::fillRect(rect(SIDE, 0.0, 1.0, HEIGHT));
-        write(
+
+        theme::write(
             "PROFILES",
-            22.0,
-            20.0,
-            11.0,
-            Weight::Semibold,
-            &NSColor::secondaryLabelColor(),
+            24.0,
+            ROW_TOP - 26.0,
+            &body(10.5, Weight::Semibold),
+            &theme.tertiary(),
         );
         for (index, entry) in model.entries.iter().enumerate() {
             let row = row_rect(index);
-            if index == model.selected {
-                NSColor::quaternaryLabelColor().setFill();
-                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(row, 7.0, 7.0).fill();
+            let chosen = index == model.selected;
+            if chosen {
+                let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(row, 9.0, 9.0);
+                theme.selected().setFill();
+                path.fill();
             }
-            disc(
-                rect(row.origin.x + 10.0, row.origin.y + 7.0, 18.0, 18.0),
+            theme::orb(
+                rect(row.origin.x + 10.0, row.origin.y + 7.0, 22.0, 22.0),
                 entry.look.color,
                 &entry.name,
+                if chosen { 0.55 } else { 0.0 },
+                true,
             );
-            write(
+            let ink = if chosen {
+                theme.text()
+            } else {
+                theme.secondary()
+            };
+            theme::write(
                 &middle(&entry.name, 18),
-                row.origin.x + 38.0,
-                row.origin.y + 7.0,
-                13.0,
-                Weight::Regular,
-                &NSColor::labelColor(),
+                row.origin.x + 42.0,
+                row.origin.y + 9.0,
+                &body(
+                    13.0,
+                    if chosen {
+                        Weight::Semibold
+                    } else {
+                        Weight::Medium
+                    },
+                ),
+                &ink,
             );
             if entry.running.is_some() {
-                NSColor::systemGreenColor().setFill();
-                NSBezierPath::bezierPathWithOvalInRect(rect(
-                    row.origin.x + row.size.width - 18.0,
-                    row.origin.y + 12.5,
+                let dot = NSBezierPath::bezierPathWithOvalInRect(rect(
+                    row.origin.x + row.size.width - 19.0,
+                    row.origin.y + 14.5,
                     7.0,
                     7.0,
-                ))
-                .fill();
+                ));
+                theme::with_glow(theme::LIVE, 0.9, 5.0, || {
+                    theme::solid(theme::LIVE, 1.0).setFill();
+                    dot.fill();
+                });
             }
         }
+        theme::write(
+            "TRANSLUCENCY",
+            24.0,
+            HEIGHT - 58.0,
+            &body(9.5, Weight::Semibold),
+            &theme.tertiary(),
+        );
 
         let Some(entry) = model.entries.get(model.selected) else {
-            write(
+            theme::orb(rect(LEFT, 150.0, 56.0, 56.0), theme::ACCENT, "", 0.6, true);
+            theme::write(
                 "No profiles yet",
                 LEFT,
-                150.0,
-                24.0,
-                Weight::Bold,
-                &NSColor::labelColor(),
+                226.0,
+                &theme::font(30.0, Weight::Semibold, true),
+                &theme.text(),
             );
             for (index, text) in [
                 "Make one for each Claude account you use.",
@@ -435,53 +383,84 @@ impl Canvas {
             .iter()
             .enumerate()
             {
-                write(
+                theme::write(
                     text,
                     LEFT,
-                    192.0 + (index as f64) * 20.0,
-                    13.0,
-                    Weight::Regular,
-                    &NSColor::secondaryLabelColor(),
+                    274.0 + (index as f64) * 21.0,
+                    &body(13.5, Weight::Regular),
+                    &theme.secondary(),
                 );
             }
-            write(
+            theme::write(
                 &model.note,
                 LEFT,
-                HEIGHT - 50.0,
-                12.0,
-                Weight::Regular,
-                &NSColor::secondaryLabelColor(),
+                HEIGHT - 64.0,
+                &body(12.0, Weight::Regular),
+                &theme.secondary(),
             );
             return;
         };
 
-        disc(rect(LEFT, 32.0, 56.0, 56.0), entry.look.color, &entry.name);
-        write(
-            &middle(&entry.name, 26),
-            LEFT + 72.0,
-            32.0,
-            26.0,
-            Weight::Bold,
-            &NSColor::labelColor(),
+        // 头：大圆点、衬线体的名字、状态。
+        theme::orb(
+            rect(LEFT, 54.0, 64.0, 64.0),
+            entry.look.color,
+            &entry.name,
+            0.6,
+            true,
+        );
+        theme::write(
+            &middle(&entry.name, 24),
+            LEFT + 84.0,
+            54.0,
+            &theme::font(32.0, Weight::Semibold, true),
+            &theme.text(),
         );
         let (dot, status) = match entry.running {
-            Some(pid) => (NSColor::systemGreenColor(), format!("Running · pid {pid}")),
-            None => (NSColor::tertiaryLabelColor(), "Not running".to_owned()),
+            Some(pid) => (Some(theme::LIVE), format!("Running  ·  pid {pid}")),
+            None => (None, "Not running".to_owned()),
         };
-        dot.setFill();
-        NSBezierPath::bezierPathWithOvalInRect(rect(LEFT + 73.0, 74.0, 8.0, 8.0)).fill();
-        write(
+        let spot = NSBezierPath::bezierPathWithOvalInRect(rect(LEFT + 86.0, 103.0, 8.0, 8.0));
+        match dot {
+            Some(color) => theme::with_glow(color, 0.9, 6.0, || {
+                theme::solid(color, 1.0).setFill();
+                spot.fill();
+            }),
+            None => {
+                theme.tertiary().setFill();
+                spot.fill();
+            }
+        }
+        theme::write(
             &status,
-            LEFT + 88.0,
-            69.0,
-            13.0,
-            Weight::Regular,
-            &NSColor::secondaryLabelColor(),
+            LEFT + 102.0,
+            98.0,
+            &body(13.0, Weight::Regular),
+            &theme.secondary(),
         );
 
+        // 卡片：几行设置垫在一块圆角的底上，行与行之间一道细线。
+        let card = rect(
+            LEFT,
+            INFO_TOP,
+            RIGHT - LEFT,
+            (INFO_LINES as f64) * INFO_STEP,
+        );
+        let plate = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(card, 14.0, 14.0);
+        theme.card().setFill();
+        plate.fill();
+        let edge = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+            theme::inset(card, 0.5),
+            14.0,
+            14.0,
+        );
+        edge.setLineWidth(1.0);
+        theme.hairline().setStroke();
+        edge.stroke();
+
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let folder = middle(&homely(&entry.folder, home.as_deref()), 30);
-        let lines = [
+        let folder = middle(&homely(&entry.folder, home.as_deref()), 36);
+        let lines: [(&str, &str); INFO_LINES] = [
             ("Claude", entry.version.as_str()),
             ("Data folder", folder.as_str()),
             ("Color", ""),
@@ -490,49 +469,43 @@ impl Canvas {
         ];
         for (index, (label, value)) in lines.iter().enumerate() {
             let y = info_y(index);
-            line(y);
-            write(
+            if index > 0 {
+                theme.hairline().setFill();
+                NSBezierPath::fillRect(rect(LABEL, y, RIGHT - 18.0 - LABEL, 1.0));
+            }
+            theme::write(
                 label,
-                LEFT,
-                y + 14.0,
-                13.0,
-                Weight::Regular,
-                &NSColor::secondaryLabelColor(),
+                LABEL,
+                y + 15.5,
+                &body(13.0, Weight::Regular),
+                &theme.secondary(),
             );
-            write(
+            theme::write(
                 value,
                 VALUE,
-                y + 14.0,
-                13.0,
-                Weight::Regular,
-                &NSColor::labelColor(),
+                y + 15.5,
+                &body(13.0, Weight::Medium),
+                &theme.text(),
             );
         }
-        line(info_y(lines.len()));
         for (index, (_, color)) in PALETTE.iter().enumerate() {
             let spot = swatch_rect(index);
-            ns_color(*color).setFill();
-            NSBezierPath::bezierPathWithOvalInRect(spot).fill();
-            if *color == entry.look.color {
+            let current = *color == entry.look.color;
+            theme::orb(spot, *color, "", if current { 0.75 } else { 0.0 }, true);
+            if current {
                 // 现在用的那个外面套一个圈。
-                let ring = NSBezierPath::bezierPathWithOvalInRect(rect(
-                    spot.origin.x - 3.0,
-                    spot.origin.y - 3.0,
-                    SWATCH + 6.0,
-                    SWATCH + 6.0,
-                ));
-                ring.setLineWidth(2.0);
-                NSColor::labelColor().setStroke();
+                let ring = NSBezierPath::bezierPathWithOvalInRect(theme::inset(spot, -3.5));
+                ring.setLineWidth(1.5);
+                theme::solid(*color, 0.95).setStroke();
                 ring.stroke();
             }
         }
-        write(
+        theme::write(
             &model.note,
-            LEFT + 160.0,
-            HEIGHT - 50.0,
-            12.0,
-            Weight::Regular,
-            &NSColor::secondaryLabelColor(),
+            LEFT + 196.0,
+            HEIGHT - 64.0,
+            &body(12.0, Weight::Regular),
+            &theme.secondary(),
         );
     }
 }
@@ -552,6 +525,11 @@ define_class!(
         #[unsafe(method(primary:))]
         fn primary(&self, _sender: Option<&AnyObject>) {
             send(&self.ivars().slot, Act::Primary);
+        }
+
+        #[unsafe(method(opacity:))]
+        fn opacity(&self, _sender: Option<&AnyObject>) {
+            send(&self.ivars().slot, Act::Opacity);
         }
 
         #[unsafe(method(reveal:))]
@@ -612,13 +590,16 @@ struct Manager {
     canvas: Retained<Canvas>,
     /// 控件的动作发给它。留着它，它才活着。
     _handler: Retained<Handler>,
-    primary: Retained<NSButton>,
-    reveal: Retained<NSButton>,
-    border: Retained<NSButton>,
-    label: Retained<NSButton>,
-    menu: Retained<NSButton>,
-    delete: Retained<NSButton>,
-    create: Retained<NSButton>,
+    primary: Retained<GlowButton>,
+    reveal: Retained<GlowButton>,
+    border: Retained<GlowButton>,
+    label: Retained<GlowButton>,
+    menu: Retained<GlowButton>,
+    delete: Retained<GlowButton>,
+    create: Retained<GlowButton>,
+    slider: Retained<NSSlider>,
+    /// 表面那层颜色有多不透明。
+    opacity: std::cell::Cell<f64>,
     places: Places,
     /// 旁边的命令行程序。找不到的话，只能看和改外观。
     cli: Option<PathBuf>,
@@ -637,14 +618,17 @@ impl Manager {
         sample: Option<Vec<Entry>>,
     ) -> Rc<Self> {
         let slot: Slot = Rc::new(RefCell::new(None));
+        // 内容一直铺到窗口顶上，标题栏是透明的、不写标题：红绿灯直接浮在侧栏上。
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
-            | NSWindowStyleMask::Miniaturizable;
+            | NSWindowStyleMask::Miniaturizable
+            | NSWindowStyleMask::FullSizeContentView;
+        let whole = rect(0.0, 0.0, WIDTH, HEIGHT);
         // SAFETY: 在主线程上（有 `mtm`），参数都是普通的值。
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 mtm.alloc(),
-                rect(0.0, 0.0, WIDTH, HEIGHT),
+                whole,
                 style,
                 NSBackingStoreType::Buffered,
                 false,
@@ -653,65 +637,89 @@ impl Manager {
         // SAFETY: 窗口由这个结构留着，不要它被关掉时自己释放。
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str("Claude Profiles"));
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        window.setTitlebarAppearsTransparent(true);
+        // 窗口本身是透明的：底下垫系统的毛玻璃，上面那层颜色有多透由用户调。
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        // SAFETY: `initWithFrame:` 是 NSView 的指定初始化方法，参数是一个 NSRect。
+        let glass: Retained<NSVisualEffectView> =
+            unsafe { msg_send![NSVisualEffectView::alloc(mtm), initWithFrame: whole] };
+        glass.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+        glass.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        glass.setState(NSVisualEffectState::Active);
+        window.setContentView(Some(&glass));
         let canvas = Canvas::new(mtm, slot.clone());
-        window.setContentView(Some(&canvas));
+        canvas.setFrame(glass.bounds());
+        canvas.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        glass.addSubview(&canvas);
         window.center();
 
         let handler = Handler::new(mtm, slot.clone());
         let target: &AnyObject = &handler;
-        let push = |title: &str, action: Sel, frame: NSRect| {
-            // SAFETY: 目标对象由这个结构留着，和按钮活得一样久；它实现了这个选择器，参数是一个对象。
-            let button = unsafe {
-                NSButton::buttonWithTitle_target_action(
-                    &NSString::from_str(title),
-                    Some(target),
-                    Some(action),
-                    mtm,
-                )
-            };
-            button.setFrame(frame);
+        let button = |title: &str, kind: Kind, action: Sel, frame: NSRect| {
+            let button = GlowButton::new(mtm, title, kind, frame, target, action);
             canvas.addSubview(&button);
             button
         };
-        let check = |title: &str, action: Sel, x: f64, width: f64| {
-            // SAFETY: 同上。
-            let button = unsafe {
-                NSButton::checkboxWithTitle_target_action(
-                    &NSString::from_str(title),
-                    Some(target),
-                    Some(action),
-                    mtm,
-                )
-            };
-            button.setFrame(rect(x, info_y(3) + 12.0, width, 20.0));
-            canvas.addSubview(&button);
-            button
+        let switch = |title: &str, action: Sel, x: f64, width: f64| {
+            button(
+                title,
+                Kind::Switch,
+                action,
+                rect(x, info_y(3) + 9.0, width, 30.0),
+            )
         };
-        let primary = push(
+        let primary = button(
             "Open",
+            Kind::Primary,
             sel!(primary:),
-            rect(LEFT - 6.0, HEIGHT - 60.0, 160.0, 32.0),
+            rect(LEFT, HEIGHT - 76.0, 176.0, 38.0),
         );
-        // 回车键对应它，系统会把它画成强调色。
+        // 回车键对应它。
         primary.setKeyEquivalent(&NSString::from_str("\r"));
-        let reveal = push(
+        let reveal = button(
             "Show in Finder",
+            Kind::Quiet,
             sel!(reveal:),
-            rect(RIGHT - 124.0, info_y(1) + 6.0, 130.0, 32.0),
+            rect(RIGHT - 18.0 - 128.0, info_y(1) + 9.0, 128.0, 30.0),
         );
-        let border = check("Window border", sel!(border:), VALUE, 130.0);
-        let label = check("Name label", sel!(label:), VALUE + 134.0, 110.0);
-        let menu = check("Menu bar badge", sel!(menu:), VALUE + 244.0, 140.0);
-        let delete = push(
+        let border = switch("Border", sel!(border:), VALUE, 100.0);
+        let label = switch("Label", sel!(label:), VALUE + 112.0, 96.0);
+        let menu = switch("Menu bar", sel!(menu:), VALUE + 216.0, 120.0);
+        let delete = button(
             "Delete…",
+            Kind::Danger,
             sel!(remove:),
-            rect(RIGHT - 94.0, HEIGHT - 60.0, 100.0, 32.0),
+            rect(RIGHT - 108.0, HEIGHT - 76.0, 108.0, 38.0),
         );
-        let create = push(
-            "New Profile…",
+        let create = button(
+            "New Profile",
+            Kind::Quiet,
             sel!(create:),
-            rect(12.0, HEIGHT - 48.0, SIDE - 24.0, 32.0),
+            rect(16.0, HEIGHT - 110.0, SIDE - 32.0, 34.0),
         );
+        let opacity = if sample.is_some() {
+            theme::DEFAULT_OPACITY
+        } else {
+            theme::load_opacity(&places.root)
+        };
+        // SAFETY: 目标对象由这个结构留着，和滑块活得一样久；它实现了这个选择器，参数是一个对象。
+        let slider = unsafe {
+            NSSlider::sliderWithValue_minValue_maxValue_target_action(
+                opacity,
+                theme::MIN_OPACITY,
+                theme::MAX_OPACITY,
+                Some(target),
+                Some(sel!(opacity:)),
+                mtm,
+            )
+        };
+        slider.setFrame(rect(20.0, HEIGHT - 40.0, SIDE - 40.0, 20.0));
+        canvas.addSubview(&slider);
 
         app.setMainMenu(Some(&main_menu(mtm, target)));
 
@@ -732,6 +740,8 @@ impl Manager {
             menu,
             delete,
             create,
+            slider,
+            opacity: std::cell::Cell::new(opacity),
             places,
             cli,
             selected: RefCell::new(None),
@@ -778,6 +788,7 @@ impl Manager {
             entries,
             selected,
             note,
+            opacity: self.opacity.get(),
         });
 
         let on = |yes: bool| {
@@ -805,6 +816,10 @@ impl Manager {
                 "Open"
             };
             self.primary.setTitle(&NSString::from_str(title));
+            for button in [&self.primary, &self.border, &self.label, &self.menu] {
+                button.set_tint(entry.look.color);
+                NSView::setNeedsDisplay(button, true);
+            }
             self.primary.setEnabled(!busy);
             self.delete.setEnabled(!busy);
             self.border.setState(on(entry.look.border));
@@ -841,6 +856,17 @@ impl Manager {
             }
             Act::Delete => self.ask_delete(),
             Act::Create => self.ask_create(),
+            Act::Opacity => {
+                let opacity = self
+                    .slider
+                    .doubleValue()
+                    .clamp(theme::MIN_OPACITY, theme::MAX_OPACITY);
+                self.opacity.set(opacity);
+                // 存不上不碍事：这次照样生效，只是下次打开回到原来的。
+                if self.sample.is_none() {
+                    let _ = theme::save_opacity(&self.places.root, opacity);
+                }
+            }
         }
         self.refresh();
     }

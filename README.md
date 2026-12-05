@@ -68,6 +68,11 @@ claude-profiles manager install
 
 ![管理界面](assets/manager.png)
 
+窗口底下是系统的毛玻璃，左下角的 **Translucency** 滑块调它有多透；菜单栏徽标点开的面板跟着同一个设置。
+按钮和开关的光晕用的是选中那个 profile 的颜色。
+
+<img src="assets/menu.png" alt="菜单栏徽标点开的面板" width="272">
+
 ### 建一个 profile 并启动
 
 ```bash

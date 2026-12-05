@@ -2522,7 +2522,7 @@ fn the_real_chooser_delivers_what_was_pressed() {
     world.launch_and_confirm("乙", &[]);
     assert!(pressed("甲", "cp-e2e://b1").ok);
     assert!(pressed("乙", "cp-e2e://b2").ok);
-    assert!(!pressed("取消", "cp-e2e://b3").ok);
+    assert!(!pressed("Cancel", "cp-e2e://b3").ok);
     wait_until("按钮选的都送到", Duration::from_secs(5), || {
         world.urls("甲") == ["cp-e2e://b1"] && world.urls("乙") == ["cp-e2e://b2"]
     });
@@ -2538,7 +2538,7 @@ fn the_real_chooser_delivers_what_was_pressed() {
         let ran = pressed(name, url);
         assert!(ran.ok, "{name}: {ran:?}");
     }
-    assert!(!pressed("取消", "cp-e2e://p4").ok);
+    assert!(!pressed("Cancel", "cp-e2e://p4").ok);
     wait_until("列表选的都送到", Duration::from_secs(5), || {
         world.urls("甲") == ["cp-e2e://b1", "cp-e2e://p2"]
             && world.urls("乙") == ["cp-e2e://b2"]
@@ -2611,7 +2611,7 @@ fn the_manager_window_creates_restyles_opens_and_deletes() {
     );
     let look = world.must(&["profile", "show", "甲"]).out;
     assert!(
-        look.contains("#d9a21b") && look.contains("名字标签 关"),
+        look.contains("#d9a441") && look.contains("名字标签 关"),
         "{look}"
     );
     assert!(look.contains("边框 开"), "{look}");

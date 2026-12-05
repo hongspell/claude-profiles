@@ -135,12 +135,12 @@ pub fn destinations(known: &[Known], running: &[ClaudeMain], original: &Path) ->
 fn label_for(target: &Target, original: &Path, taken: &[Dest]) -> String {
     let base = match target {
         Target::Profile { name, .. } => name.clone(),
-        Target::Other { bundle, .. } if bundle == original => "Claude（原版）".to_owned(),
+        Target::Other { bundle, .. } if bundle == original => "Claude (original)".to_owned(),
         Target::Other { bundle, .. } => {
             let stem = bundle
                 .file_stem()
                 .map_or_else(|| "Claude".into(), |stem| stem.to_string_lossy());
-            format!("{stem}（别处的副本）")
+            format!("{stem} (another copy)")
         }
     };
     // 名字撞了就加序号：选的时候靠名字认。
@@ -264,7 +264,7 @@ mod tests {
     fn several_running_means_asking_with_the_frontmost_first() {
         let running = [ours("a", 5), ours("b", 7), other(ORIGINAL, None, 9)];
         let dests = destinations(&known(&["a", "b"]), &running, Path::new(ORIGINAL));
-        assert_eq!(labels(&dests), ["a", "b", "Claude（原版）"]);
+        assert_eq!(labels(&dests), ["a", "b", "Claude (original)"]);
         // 最前面的窗口是别的程序的（pid 1），然后是 b 的。
         assert_eq!(plan(&dests, &[1, 7, 5, 9]), Plan::Ask(1));
         assert_eq!(plan(&dests, &[9, 7]), Plan::Ask(2));
@@ -282,7 +282,7 @@ mod tests {
         let dests = destinations(&known(&["work"]), &running, Path::new(ORIGINAL));
         assert_eq!(
             labels(&dests),
-            ["work", "work（别处的副本）", "work（别处的副本） 2"]
+            ["work", "work (another copy)", "work (another copy) 2"]
         );
         assert_eq!(
             dests[1].target,
@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(plan(&two, &[3]), Plan::Ask(0));
 
         let none = destinations(&[], &[], Path::new(ORIGINAL));
-        assert_eq!(labels(&none), ["Claude（原版）"]);
+        assert_eq!(labels(&none), ["Claude (original)"]);
         assert_eq!(plan(&none, &[]), Plan::Deliver(0));
         assert_eq!(plan(&[], &[]), Plan::Nowhere);
     }
@@ -316,7 +316,7 @@ mod tests {
         // 别的应用包带着我们的数据目录参数跑：不当成那个 profile（链接是递给应用包的，不能递错地方）。
         let impostor = other("/tmp/X.app", Some("/r/profiles/a/data"), 9);
         let dests = destinations(&known(&["a"]), &[impostor], Path::new(ORIGINAL));
-        assert_eq!(labels(&dests), ["X（别处的副本）"]);
+        assert_eq!(labels(&dests), ["X (another copy)"]);
         assert!(!known(&["a"])[0].owns(&other("/tmp/X.app", Some("/r/profiles/a/data"), 9)));
         assert!(known(&["a"])[0].owns(&ours("a", 1)));
     }

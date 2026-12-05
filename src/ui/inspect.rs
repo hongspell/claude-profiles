@@ -30,6 +30,12 @@ pub fn run(words: &[&str]) -> Option<ExitCode> {
         }
         ["render", "badges", out] => render_badges(Path::new(out)),
         ["render", "manager", look, out] => render_manager(look, Path::new(out)),
+        ["render", "menu", look, out] => {
+            use objc2_app_kit::NSApplicationActivationPolicy;
+            let (mtm, _app) = super::start(NSApplicationActivationPolicy::Accessory)?;
+            let done = status::render_panel(mtm, *look == "dark", Path::new(out));
+            report(done, Path::new(out))
+        }
         _ => return None,
     })
 }
@@ -48,14 +54,21 @@ fn render_chooser(count: usize, look: &str, out: &Path) -> ExitCode {
     let Some((mtm, _app)) = super::start(NSApplicationActivationPolicy::Accessory) else {
         return ExitCode::FAILURE;
     };
-    let names = ["工作", "个人", "Side project", "客户甲", "测试", "备用"];
+    let names = [
+        "work",
+        "personal",
+        "side project",
+        "client",
+        "test",
+        "spare",
+    ];
     let options: Vec<String> = names
         .iter()
         .take(count.max(1))
         .map(|n| (*n).to_owned())
         .collect();
     let question = chooser::Question {
-        title: "用哪个 Claude 打开这条链接？",
+        title: "Open this link with which Claude?",
         detail: "claude://login/callback?…",
         options: &options,
         default: 1,
