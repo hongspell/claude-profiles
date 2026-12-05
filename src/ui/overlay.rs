@@ -351,7 +351,7 @@ impl Overlay {
         let mut notices = Vec::new();
         if !self.config.borders {
             notices.push(Notice::new(
-                "边框已停用：窗口数超过了上限，重开这个 profile 后恢复（界面进程自己名下的窗口超过了上限；为了不让窗口越攒越多，这次运行里不再画边框）",
+                "Borders are off until this profile is reopened (too many overlay windows piled up, so none are drawn for the rest of this run)",
             ));
         }
         if let Some(profile) = &self.config.profile {
@@ -363,7 +363,7 @@ impl Overlay {
                 notices.extend(
                     audit::check(profile, sources)
                         .iter()
-                        .map(|finding| Notice::new(finding.to_string())),
+                        .map(|finding| Notice::new(finding.menu_text())),
                 );
             }
             if let Some(places) = &self.config.places
@@ -372,7 +372,7 @@ impl Overlay {
                 && *copy < original
             {
                 notices.push(Notice::new(format!(
-                    "原版已是 {original}，这个 profile 重开后生效（现在用的是 {copy}）"
+                    "Claude {original} is installed; reopen this profile to use it (running {copy})"
                 )));
             }
         }

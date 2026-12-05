@@ -18,6 +18,7 @@ mod geom;
 mod log;
 #[allow(dead_code)]
 mod look;
+mod manager;
 mod pause;
 #[allow(dead_code)]
 mod procs;
@@ -70,7 +71,21 @@ fn main() -> ExitCode {
         return route_from_bundle(&me);
     }
 
+    // 作为管理界面应用包的主程序被系统起来。
+    if let Ok(me) = std::env::current_exe()
+        && manager::is_manager(&me)
+    {
+        return match manager::read_conf(&me) {
+            Ok(places) => ui::manager::run(places),
+            Err(e) => alert("Claude Profiles can't start", &e, None),
+        };
+    }
+
     match words.as_slice() {
+        ["manager"] => match Places::from_env() {
+            Ok(places) => ui::manager::run(places),
+            Err(e) => fail(e),
+        },
         ["route", urls @ ..] if !urls.is_empty() => route_from_command_line(urls),
         ["links", "handler", scheme] => links_handler(scheme),
         ["links", "claim", scheme, app] => links_claim(scheme, app),
@@ -84,7 +99,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "这个程序不直接用，见 claude-profiles。\n  ui <名字> <pid> [--borders-off]\n  alert <标题> <正文> [日志文件]\n  route <链接>…\n  links handler <协议> | claim <协议> <应用包>\n  probe session | identity | windows [front | <pid>] | watch-windows <秒> [pid…] | test-window <秒> [设置…] [步骤…] | overlay <pid> <秒> [键=值…]"
+        "这个程序不直接用，见 claude-profiles。\n  ui <名字> <pid> [--borders-off]\n  manager\n  alert <标题> <正文> [日志文件]\n  route <链接>…\n  links handler <协议> | claim <协议> <应用包>\n  probe session | identity | windows [front | <pid>] | watch-windows <秒> [pid…] | test-window <秒> [设置…] [步骤…] | overlay <pid> <秒> [键=值…]"
     );
     ExitCode::from(2)
 }

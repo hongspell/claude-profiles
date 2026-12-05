@@ -36,6 +36,7 @@ mod launch;
 mod log;
 mod look;
 mod manage;
+mod manager;
 mod policy;
 mod probe;
 mod procs;
@@ -96,6 +97,9 @@ fn main() -> ExitCode {
         ["router", "install"] => router_install(),
         ["router", "uninstall"] => router_uninstall(),
         ["router", "status"] => router_status(),
+        ["manager", "install"] => manager_install(),
+        ["manager", "uninstall"] => manager_uninstall(),
+        ["manager"] | ["manager", "open"] => hand_to_ui(&["manager".to_owned()]),
         ["route", _, ..] => hand_to_ui(&args),
         [
             "probe",
@@ -109,7 +113,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "用法:\n  profile create <名字>\n  profile delete <名字> [--with-data]\n  profile list\n  profile show <名字>\n  profile set <名字> color <#rrggbb|名字> | border on|off | width 1-10 | label on|off | menu on|off\n  launch <名字>\n  plan <名字>\n  check\n  helper install\n  helper uninstall\n  helper status\n  router install\n  router uninstall\n  router status\n  route <链接>…\n  probe claudes\n  probe args <pid>\n  probe files <pid>\n  probe singleton <数据目录>\n  probe watch-forks <秒> [路径过滤]\n  probe session\n  probe identity\n  probe windows [front | <pid>]\n  probe watch-windows <秒> [pid…]\n  probe test-window <秒> [设置…] [步骤…]\n  probe overlay <pid> <秒> [键=值…]"
+        "用法:\n  profile create <名字>\n  profile delete <名字> [--with-data]\n  profile list\n  profile show <名字>\n  profile set <名字> color <#rrggbb|名字> | border on|off | width 1-10 | label on|off | menu on|off\n  launch <名字>\n  plan <名字>\n  check\n  helper install\n  helper uninstall\n  helper status\n  router install\n  router uninstall\n  router status\n  manager [install | uninstall]\n  route <链接>…\n  probe claudes\n  probe args <pid>\n  probe files <pid>\n  probe singleton <数据目录>\n  probe watch-forks <秒> [路径过滤]\n  probe session\n  probe identity\n  probe windows [front | <pid>]\n  probe watch-windows <秒> [pid…]\n  probe test-window <秒> [设置…] [步骤…]\n  probe overlay <pid> <秒> [键=值…]"
     );
     ExitCode::from(2)
 }
@@ -120,6 +124,35 @@ fn fail(why: impl std::fmt::Display) -> ExitCode {
 }
 
 /// 装链接路由：生成路由应用，让系统把链接交给它。之前由谁处理记下来，卸的时候还回去。
+/// 装管理界面：在放包装应用的目录里生成 `Claude Profiles.app`。
+fn manager_install() -> ExitCode {
+    let places = match Places::from_env() {
+        Ok(places) => places.resettled(),
+        Err(e) => return fail(e),
+    };
+    match manager::install(&places) {
+        Ok(app) => {
+            println!("管理界面   {}（双击打开，也可以拖进 Dock）", app.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(e),
+    }
+}
+
+fn manager_uninstall() -> ExitCode {
+    let places = match Places::from_env() {
+        Ok(places) => places,
+        Err(e) => return fail(e),
+    };
+    match manager::remove(&places) {
+        Ok(()) => {
+            println!("管理界面已删除");
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(format!("删不掉管理界面：{e}")),
+    }
+}
+
 fn router_install() -> ExitCode {
     let (places, scheme) = match Places::from_env()
         .and_then(|places| Ok((places.resettled(), router::scheme_from_env()?)))

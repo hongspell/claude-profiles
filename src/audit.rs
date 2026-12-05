@@ -121,6 +121,34 @@ impl fmt::Display for Finding {
     }
 }
 
+impl Finding {
+    /// 菜单栏菜单里的说法。菜单是英文的；括号里的细节菜单行里不显示，鼠标停上去才看得到。
+    // 只有界面程序（`claude-profiles-ui`）用到。
+    #[allow(dead_code)]
+    pub fn menu_text(&self) -> String {
+        match self {
+            Self::InstallerTargetsCopy => "Auto-update is no longer blocked: Claude's installer \
+                 was asked to update this copy (its state file targets the copy and was written \
+                 after the copy was cloned)"
+                .to_owned(),
+            Self::CopyChanged { cloned, now } if now > cloned => format!(
+                "Auto-update is no longer blocked: the copy updated itself (cloned {cloned}, now {now})"
+            ),
+            Self::CopyChanged { cloned, now } => {
+                format!("The copy was replaced (cloned {cloned}, now {now})")
+            }
+            Self::UpdateAttempted(marker) => {
+                let side = |version: &Option<String>| version.as_deref().unwrap_or("?").to_owned();
+                format!(
+                    "Auto-update is no longer blocked: Claude left a pending-update marker in the data folder ({} → {})",
+                    side(&marker.from),
+                    side(&marker.to)
+                )
+            }
+        }
+    }
+}
+
 /// 根据看到的事实判断有没有问题。没有问题时返回空。
 pub fn examine(facts: &Facts) -> Vec<Finding> {
     let mut found = Vec::new();

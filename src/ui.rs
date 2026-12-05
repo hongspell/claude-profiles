@@ -12,6 +12,7 @@ pub mod demo;
 pub mod forward;
 pub mod inspect;
 pub mod links;
+pub mod manager;
 pub mod overlay;
 pub mod status;
 pub mod windows;
@@ -22,10 +23,13 @@ use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSScreen};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSBezierPath, NSBitmapImageFileType, NSColor,
+    NSGraphicsContext, NSScreen, NSView,
+};
 use objc2_foundation::{
-    NSBundle, NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue, NSPoint,
-    NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSTimer,
+    NSBundle, NSDictionary, NSNotification, NSNotificationCenter, NSNotificationName,
+    NSOperationQueue, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
 };
 
 use crate::geom::Rect;
@@ -41,6 +45,36 @@ pub(crate) fn start(
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(policy);
     Some((mtm, app))
+}
+
+/// 不上屏，把一个视图（连同它里面的控件）画成一张 PNG。探测用：不需要屏幕亮着，锁屏时也能看界面长什么样。
+/// 窗口自己的底色画不出来（那是窗口服务器合成的），所以先垫一层灰度是 `shade` 的底。
+pub(crate) fn write_png(view: &NSView, shade: f64, out: &std::path::Path) -> Result<(), String> {
+    view.layoutSubtreeIfNeeded();
+    let bounds = view.bounds();
+    let bitmap = view
+        .bitmapImageRepForCachingDisplayInRect(bounds)
+        .ok_or("建不了位图")?;
+    if let Some(context) = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap) {
+        let before = NSGraphicsContext::currentContext();
+        NSGraphicsContext::setCurrentContext(Some(&context));
+        NSColor::colorWithSRGBRed_green_blue_alpha(shade, shade, shade, 1.0).setFill();
+        NSBezierPath::fillRect(bounds);
+        context.flushGraphics();
+        NSGraphicsContext::setCurrentContext(before.as_deref());
+    }
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
+    // SAFETY: 属性字典是空的。
+    let png = unsafe {
+        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }
+    .ok_or("转不成 PNG")?;
+    let path = out.to_str().ok_or("输出路径不是 UTF-8")?;
+    if png.writeToFile_atomically(&NSString::from_str(path), true) {
+        Ok(())
+    } else {
+        Err(format!("写不了 {path}"))
+    }
 }
 
 /// 过 `seconds` 秒在主线程上调一次 `f`。只调一次：要接着调的，在 `f` 里再定下一次。

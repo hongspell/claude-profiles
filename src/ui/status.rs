@@ -1,4 +1,5 @@
-//! 菜单栏项：一个带颜色的小方块，上面是 profile 名字的第一个字；点开是一个小菜单。
+//! 菜单栏项：一个带颜色的小圆点，上面是 profile 名字里的第一个英文字母或数字（没有就空着）；
+//! 点开是一个小菜单。菜单里的字都是英文。
 //!
 //! 菜单里有：这是哪个 profile、它的 Claude 是哪个版本；需要人知道的事（关闭自更新失效的告警、
 //! 原版已经是新版本、边框因为窗口太多被停用）；把它的 Claude 切到前台；边框和名字标签的开关。
@@ -14,17 +15,19 @@ use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSBezierPath, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont,
-    NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuDelegate,
-    NSMenuItem, NSStatusBar, NSStatusItem, NSStringDrawing, NSVariableStatusItemLength,
+    NSFontAttributeName, NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSMenu,
+    NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem, NSStringDrawing,
+    NSVariableStatusItemLength,
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 use crate::look::Color;
 
-/// 徽标（那个带颜色的小方块）的边长。
+/// 徽标那张图的边长。
 const BADGE: f64 = 18.0;
-const BADGE_RADIUS: f64 = 4.5;
-const BADGE_FONT: f64 = 11.5;
+/// 圆点的直径。比图小一圈，和系统自己的菜单栏图标差不多大。
+const DISC: f64 = 15.0;
+const BADGE_FONT: f64 = 10.0;
 /// 右上角“有事要看”的小圆点的直径。
 const DOT: f64 = 6.0;
 
@@ -60,12 +63,13 @@ pub struct Notice {
 }
 
 impl Notice {
-    /// 行里只写到第一个括号为止：括号里的细节留给鼠标停上去的时候看。
+    /// 行里只写到第一个括号为止：括号里的细节留给鼠标停上去的时候看。中英文括号都认。
     pub fn new(full: impl Into<String>) -> Self {
         let full = full.into();
         let short = full
-            .split_once('（')
+            .split_once(['（', '('])
             .map_or(full.as_str(), |(head, _)| head)
+            .trim_end()
             .to_owned();
         Self { short, full }
     }
@@ -134,19 +138,23 @@ fn ns_color(color: Color) -> Retained<NSColor> {
     )
 }
 
-/// 画徽标：带颜色的圆角方块，中间一个字；`attention` 时右上角多一个红点。
+/// 画徽标：带颜色的圆点，中间一个字符（可以没有）；`attention` 时右上角多一个红点。
 fn badge(letter: &str, color: Color, attention: bool) -> Retained<NSImage> {
     let letter = NSString::from_str(letter);
     let block = RcBlock::new(move |rect: NSRect| -> Bool {
-        let square = NSRect::new(
-            NSPoint::new(rect.origin.x + 1.0, rect.origin.y + 1.0),
-            NSSize::new(rect.size.width - 2.0, rect.size.height - 2.0),
+        // 图可能被放大着画（探测用），所以尺寸都按这张图现在的大小算。
+        let unit = rect.size.width / BADGE;
+        let inset = (BADGE - DISC) / 2.0 * unit;
+        let disc = NSRect::new(
+            NSPoint::new(rect.origin.x + inset, rect.origin.y + inset),
+            NSSize::new(DISC * unit, DISC * unit),
         );
         ns_color(color).setFill();
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(square, BADGE_RADIUS, BADGE_RADIUS)
-            .fill();
+        NSBezierPath::bezierPathWithOvalInRect(disc).fill();
 
-        let font = NSFont::boldSystemFontOfSize(BADGE_FONT);
+        // SAFETY: AppKit 导出的常量，只是一个数。
+        let weight = unsafe { NSFontWeightSemibold };
+        let font = NSFont::systemFontOfSize_weight(BADGE_FONT * unit, weight);
         let ink = if color.is_light() {
             NSColor::blackColor()
         } else {
@@ -164,25 +172,27 @@ fn badge(letter: &str, color: Color, attention: bool) -> Retained<NSImage> {
             let size = letter.sizeWithAttributes(Some(&attributes));
             let at = NSPoint::new(
                 rect.origin.x + (rect.size.width - size.width) / 2.0,
-                rect.origin.y + (rect.size.height - size.height) / 2.0,
+                // 大写字母和数字没有下伸部分，按整行高居中会显得偏低，往上提一点。
+                rect.origin.y + (rect.size.height - size.height) / 2.0 + 0.5 * unit,
             );
             letter.drawAtPoint_withAttributes(at, Some(&attributes));
         }
 
         if attention {
+            let dot = DOT * unit;
             let corner = NSPoint::new(
-                rect.origin.x + rect.size.width - DOT - 0.5,
-                rect.origin.y + rect.size.height - DOT - 0.5,
+                rect.origin.x + rect.size.width - dot - 0.5 * unit,
+                rect.origin.y + rect.size.height - dot - 0.5 * unit,
             );
-            // 先垫一圈白的，红点压在什么颜色的方块上都分得清。
+            // 先垫一圈白的，红点压在什么颜色的圆点上都分得清。
             NSColor::whiteColor().setFill();
             NSBezierPath::bezierPathWithOvalInRect(NSRect::new(
-                NSPoint::new(corner.x - 1.0, corner.y - 1.0),
-                NSSize::new(DOT + 2.0, DOT + 2.0),
+                NSPoint::new(corner.x - unit, corner.y - unit),
+                NSSize::new(dot + 2.0 * unit, dot + 2.0 * unit),
             ))
             .fill();
             NSColor::systemRedColor().setFill();
-            NSBezierPath::bezierPathWithOvalInRect(NSRect::new(corner, NSSize::new(DOT, DOT)))
+            NSBezierPath::bezierPathWithOvalInRect(NSRect::new(corner, NSSize::new(dot, dot)))
                 .fill();
         }
         Bool::YES
@@ -294,15 +304,15 @@ impl Status {
         }
         self.menu.addItem(&NSMenuItem::separatorItem(self.mtm));
         self.menu
-            .addItem(&self.action("切到前台", sel!(front:), None, true));
+            .addItem(&self.action("Bring to Front", sel!(front:), None, true));
         self.menu.addItem(&self.action(
-            "边框",
+            "Window Border",
             sel!(border:),
             Some(content.border),
             content.borders_allowed,
         ));
         self.menu.addItem(&self.action(
-            "名字标签",
+            "Name Label",
             sel!(label:),
             Some(content.label),
             content.borders_allowed,
@@ -365,6 +375,8 @@ mod tests {
         let notice = Notice::new("关闭自更新失效：副本自己变新了（我们克隆的是 1，现在是 2）");
         assert_eq!(notice.short, "关闭自更新失效：副本自己变新了");
         assert!(notice.full.ends_with("现在是 2）"));
+        let english = Notice::new("The copy was replaced (cloned 1, now 2)");
+        assert_eq!(english.short, "The copy was replaced");
         let plain = Notice::new("没有括号的一句话");
         assert_eq!(plain.short, plain.full);
     }

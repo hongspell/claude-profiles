@@ -2552,3 +2552,82 @@ fn the_real_chooser_delivers_what_was_pressed() {
         world.router_log()
     );
 }
+
+/// 管理界面：真的把窗口开出来，照着步骤点真的按钮，看磁盘和进程表上的结果。
+#[test]
+#[ignore = "会经 LaunchServices 真的启动进程，用 --ignored 跑"]
+fn the_manager_window_creates_restyles_opens_and_deletes() {
+    let world = World::new("manager");
+    let installed = world.must(&["manager", "install"]);
+    assert!(
+        installed.out.contains("Claude Profiles.app"),
+        "{installed:?}"
+    );
+    let program = world
+        .apps()
+        .join("Claude Profiles.app/Contents/MacOS/manager");
+    assert!(program.is_file());
+    // 管理界面的应用包不算 profile。
+    assert!(
+        world
+            .must(&["profile", "list"])
+            .out
+            .contains("还没有 profile")
+    );
+
+    // 直接跑应用包里的主程序（不经 LaunchServices），带着测试世界的那套环境：它叫的命令行会继承下去。
+    let drive = |script: &str, secs: &str| {
+        let mut command = Command::new(&program);
+        for (key, value) in world.command(&[], &[]).get_envs() {
+            if let Some(value) = value {
+                command.env(key, value);
+            }
+        }
+        let output = command
+            .env("CLAUDE_PROFILES_MANAGER_SCRIPT", script)
+            .env("CLAUDE_PROFILES_MANAGER_SECS", secs)
+            .output()
+            .expect("运行不了管理界面");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+
+    // 建一个；名字不合法的和重名的都被挡下；改颜色、关名字标签；启动。
+    let said = drive(
+        "create:甲,wait,wait,create:甲,create:a/b,label,color:3,primary,wait,wait,wait",
+        "14",
+    );
+    assert!(said.contains("That name is taken"), "{said}");
+    assert!(said.contains("That name won't work"), "{said}");
+    assert!(
+        world
+            .wrapper("甲")
+            .join("Contents/MacOS/launcher")
+            .is_file()
+    );
+    let look = world.must(&["profile", "show", "甲"]).out;
+    assert!(
+        look.contains("#d9a21b") && look.contains("名字标签 关"),
+        "{look}"
+    );
+    assert!(look.contains("边框 开"), "{look}");
+    let main = world.runs_properly("甲").expect("管理界面启动了它");
+
+    // 在运行的时候删不掉。
+    let said = drive("select:甲,delete,wait,wait", "5");
+    assert!(said.contains("didn't work"), "{said}");
+    assert!(world.wrapper("甲").exists());
+
+    world.quit("甲", main.pid);
+    drive("select:甲,delete,wait,wait", "5");
+    // 剩下的只有管理界面自己的应用包。
+    assert_eq!(world.profile_names(), ["Claude Profiles"]);
+    world.assert_nothing_running();
+
+    world.must(&["manager", "uninstall"]);
+    assert!(world.profile_names().is_empty());
+}

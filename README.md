@@ -20,6 +20,7 @@
 
 - **账号隔离**：每个 profile 用自己的数据目录启动 Claude（`--user-data-dir`），登录状态互不相干。
 - **每个 profile 一个 Dock 图标**：生成一个小的包装应用，拖进 Dock 就行。点一下，没在运行就启动，在运行就切到前台。
+- **有管理界面**：一个窗口里看所有 profile，新建、打开、换颜色、删除都能点（界面是英文的），不想用可以只用命令行。
 - **看得出哪个是哪个**：窗口边框、边框上沿的名字标签、菜单栏里的一个小徽标，颜色各不相同，都可以单独关掉。
 - **不会开错账号**：启动后确认 Claude 真的用上了这个 profile 的数据目录，没用上就结束它；后台助手会拦下
   “不带参数就被启动的副本”（比如直接点了副本自己的图标、登录时系统恢复应用），按正确的方式重开。
@@ -54,6 +55,19 @@ cp target/release/claude-profiles target/release/claude-profiles-ui ~/.local/bin
 
 ## 用法
 
+### 管理界面
+
+```bash
+claude-profiles manager install
+```
+
+会在 `~/Applications/Claude Profiles/` 里生成 `Claude Profiles.app`，双击打开（也可以拖进 Dock）。
+左边是 profile 列表，右边是选中那个的状态、版本、数据目录、颜色和三个显示开关；
+**New Profile…** 新建，**Open / Bring to Front** 启动或切到前台，**Delete…** 删除（可以选连数据一起删）。
+不装它也行，下面的命令做的是同样的事；`claude-profiles manager` 可以不装直接打开窗口。
+
+![管理界面](assets/manager.png)
+
 ### 建一个 profile 并启动
 
 ```bash
@@ -87,6 +101,7 @@ claude-profiles launch 工作
 | `check` | 检查关闭自更新有没有失效、有没有该拦而没拦的副本在跑 |
 | `helper install \| uninstall \| status` | 后台助手（登录时启动，拦下不带参数启动的副本） |
 | `router install \| uninstall \| status` | 链接路由（接管 `claude://`） |
+| `manager [install \| uninstall]` | 管理界面：不带参数直接打开窗口；`install` 生成 `Claude Profiles.app` |
 
 改外观设置对正在运行的 profile 立即生效。
 
@@ -121,6 +136,7 @@ Claude 每次启动都会把 `claude://` 设回它自己；经 claude-profiles �
 ```bash
 claude-profiles profile create <名字>   # 每个 profile 各跑一次，数据不受影响
 claude-profiles helper install
+claude-profiles manager install         # 装了管理界面的话
 claude-profiles router install          # 装了路由的话
 ```
 
@@ -129,6 +145,7 @@ claude-profiles router install          # 装了路由的话
 ```bash
 claude-profiles helper uninstall
 claude-profiles router uninstall
+claude-profiles manager uninstall
 claude-profiles profile delete <名字> --with-data    # 每个 profile
 ```
 
@@ -202,12 +219,14 @@ personal and a work account — and run them side by side instead of signing out
 dependency-light multi-account launcher and profile switcher written in Rust.
 
 **Unofficial; not affiliated with Anthropic.** It never modifies the Claude app: it launches copies of it with a
-separate `--user-data-dir` per profile. The command-line interface and its messages are in Chinese.
+separate `--user-data-dir` per profile. The manager window and the menu bar menu are in English; the
+command-line interface and its messages are in Chinese.
 
 ### Features
 
 - **Isolated accounts** – every profile has its own data directory, so sign-ins never mix.
 - **One Dock icon per profile** – a tiny wrapper app you drag into the Dock; clicking it starts the profile or brings it to the front.
+- **A manager window** – see every profile, create, open, recolour and delete with a click (`claude-profiles manager install`).
 - **Tell windows apart** – a coloured window border, a name tag on the border and a menu bar badge per profile (each can be turned off).
 - **No wrong-account launches** – after start-up it verifies that Claude really uses the profile's data directory;
   an optional background helper stops copies that were started without the argument (e.g. restored at login) and reopens them correctly.
@@ -223,6 +242,7 @@ cd claude-profiles
 cargo build --release
 mkdir -p ~/.local/bin
 cp target/release/claude-profiles target/release/claude-profiles-ui ~/.local/bin/   # keep both in the same directory
+claude-profiles manager install          # creates "Claude Profiles.app", the manager window; or use the commands below
 claude-profiles profile create work      # clones Claude (copy-on-write) and creates "work.app"
 claude-profiles launch work              # or drag ~/Applications/Claude Profiles/work.app into the Dock
 claude-profiles helper install           # recommended: background helper

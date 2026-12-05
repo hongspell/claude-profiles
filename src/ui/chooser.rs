@@ -12,10 +12,9 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceCustomization,
-    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBezierPath,
-    NSBitmapImageFileType, NSColor, NSGraphicsContext, NSPopUpButton, NSWorkspace,
+    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSPopUpButton, NSWorkspace,
 };
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 /// 一人一个按钮最多到几个去处。
 const BUTTONS_UP_TO: usize = 3;
@@ -123,33 +122,7 @@ pub fn render(
     window.setAppearance(Some(&appearance));
     built.alert.layout();
     let view = window.contentView().ok_or("这个框没有内容")?;
-    view.layoutSubtreeIfNeeded();
-    let bounds = view.bounds();
-    let bitmap = view
-        .bitmapImageRepForCachingDisplayInRect(bounds)
-        .ok_or("建不了位图")?;
-    // 先把整张位图涂成窗口大致的底色，再让各个控件画上去。
-    let shade = if dark { 0.17 } else { 0.93 };
-    if let Some(context) = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap) {
-        let before = NSGraphicsContext::currentContext();
-        NSGraphicsContext::setCurrentContext(Some(&context));
-        NSColor::colorWithSRGBRed_green_blue_alpha(shade, shade, shade, 1.0).setFill();
-        NSBezierPath::fillRect(bounds);
-        context.flushGraphics();
-        NSGraphicsContext::setCurrentContext(before.as_deref());
-    }
-    view.cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
-    // SAFETY：属性字典是空的。
-    let tiff = unsafe {
-        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
-    }
-    .ok_or("转不成 PNG")?;
-    let path = out.to_str().ok_or("输出路径不是 UTF-8")?;
-    if tiff.writeToFile_atomically(&NSString::from_str(path), true) {
-        Ok(())
-    } else {
-        Err(format!("写不了 {path}"))
-    }
+    super::write_png(&view, if dark { 0.17 } else { 0.93 }, out)
 }
 
 /// 弹出来问，等人答了才返回。

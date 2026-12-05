@@ -29,6 +29,7 @@ pub fn run(words: &[&str]) -> Option<ExitCode> {
             render_chooser(count.parse().ok()?, look, Path::new(out))
         }
         ["render", "badges", out] => render_badges(Path::new(out)),
+        ["render", "manager", look, out] => render_manager(look, Path::new(out)),
         _ => return None,
     })
 }
@@ -64,13 +65,24 @@ fn render_chooser(count: usize, look: &str, out: &Path) -> ExitCode {
     report(done, out)
 }
 
+/// 把管理窗口画成一张 PNG。`look` 是 light、dark，或者后面加 `-empty` 看一个 profile 都没有时的样子。
+fn render_manager(look: &str, out: &Path) -> ExitCode {
+    use objc2_app_kit::NSApplicationActivationPolicy;
+    let Some((mtm, _app)) = super::start(NSApplicationActivationPolicy::Accessory) else {
+        return ExitCode::FAILURE;
+    };
+    let dark = look.starts_with("dark");
+    let empty = look.ends_with("-empty");
+    report(super::manager::render(mtm, dark, empty, out), out)
+}
+
 /// 把调色板里每种颜色的菜单栏徽标画成一张 TIFF：深浅两种菜单栏底色，各带一个有红点的。
 fn render_badges(out: &Path) -> ExitCode {
     use objc2_app_kit::NSApplicationActivationPolicy;
     let Some(_started) = super::start(NSApplicationActivationPolicy::Accessory) else {
         return ExitCode::FAILURE;
     };
-    let letters = ["工", "个", "S", "客", "W", "测", "a", "备"];
+    let letters = ["W", "P", "S", "", "2", "M", "A", "X"];
     let samples: Vec<(String, Color)> = crate::look::PALETTE
         .iter()
         .zip(letters)
