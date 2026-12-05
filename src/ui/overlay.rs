@@ -36,6 +36,7 @@ use objc2_foundation::{
 
 use super::Subscription;
 use super::border::{self, Border, Style};
+use super::hotkey::HotKey;
 use super::status::{Choice, Content, Notice, Status};
 use super::windows;
 use crate::audit;
@@ -43,7 +44,7 @@ use crate::bundle::Bundle;
 use crate::ffi;
 use crate::geom::Rect;
 use crate::log::Log;
-use crate::look::{self, Look};
+use crate::look::{self, Look, Shortcut};
 use crate::pause::{Pause, Reason};
 use crate::procs;
 use crate::profile::{Places, Profile};
@@ -158,6 +159,9 @@ struct Overlay {
     /// 订阅的凭据和鼠标监听：留到进程结束。
     keep: RefCell<Vec<Subscription>>,
     monitor: RefCell<Option<Retained<AnyObject>>>,
+    /// 全局快捷键：上一次试着登记的是哪一组，和登记成了的那个。
+    /// 记着试过的，登记不上（别的程序占了）就不会每次对账都再试、再报一遍。
+    hotkey: RefCell<(Option<Shortcut>, Option<HotKey>)>,
 }
 
 impl Overlay {
@@ -187,6 +191,7 @@ impl Overlay {
             clicks: Cell::new(0),
             keep: RefCell::new(Vec::new()),
             monitor: RefCell::new(None),
+            hotkey: RefCell::new((None, None)),
         }
     }
 
@@ -222,7 +227,7 @@ impl Overlay {
             self.clicks.get()
         ));
         self.say(format_args!(
-            "界面进程结束：{why}。边框窗口一共建过 {} 个，摆上去 {} 次，收起 {} 次，重排次序 {} 次，重新对齐 {} 次；对账 {} 次，收到鼠标事件 {} 次",
+            "UI process finished: {why}. Border windows created {}, shown {} times, hidden {} times, reordered {} times, realigned {} times; reconciled {} times, mouse events received {}",
             tally.created,
             tally.placed,
             tally.hidden,
@@ -268,14 +273,20 @@ impl Overlay {
         }
         let began = self.pause.borrow_mut().set(reason, self.now());
         if began {
-            self.say(format_args!("暂停（{}）：不再碰窗口", reason.text()));
+            self.say(format_args!(
+                "Paused ({}): leaving the windows alone",
+                reason.text()
+            ));
         }
     }
 
     fn resume(self: &Rc<Self>, reason: Reason) {
         let ended = self.pause.borrow_mut().clear(reason);
         if ended {
-            self.say(format_args!("恢复（{}结束）：对齐一次", reason.text()));
+            self.say(format_args!(
+                "Resumed ({} ended): aligning once",
+                reason.text()
+            ));
             self.poke();
         }
     }
@@ -286,7 +297,7 @@ impl Overlay {
 
     fn too_many(&self, count: usize) -> ! {
         let why = format!(
-            "自己名下的窗口有 {count} 个，超过上限 {}（边框 {} 个加 {SPARE_WINDOWS} 个余量），停用边框",
+            "It owns {count} windows, over the limit of {} ({} borders plus {SPARE_WINDOWS} spare); turning the window border off",
             self.window_limit(),
             self.borders.borrow().len()
         );
@@ -326,7 +337,7 @@ impl Overlay {
             return;
         }
         self.look.set(fresh);
-        self.say(format_args!("外观设置改了：{fresh}"));
+        self.say(format_args!("Appearance settings changed: {fresh}"));
         if self.pause.borrow().active() {
             // 暂停着就不碰窗口，换样子也算碰：记下来，恢复之后补。
             self.redress.set(true);
@@ -334,6 +345,33 @@ impl Overlay {
             self.dress_all();
         }
         self.status_due.set(0);
+    }
+
+    /// 让登记着的全局快捷键跟上设置：换了就先注销旧的再登记新的，清掉了就只注销。
+    fn sync_hotkey(self: &Rc<Self>) {
+        let wanted = self.look.get().shortcut;
+        if self.hotkey.borrow().0 == wanted {
+            return;
+        }
+        // 先放掉旧的：同一组键换个修饰键再登记，旧的还占着就会撞上自己。
+        *self.hotkey.borrow_mut() = (wanted, None);
+        let Some(keys) = wanted else {
+            self.say("Shortcut cleared");
+            return;
+        };
+        let this = self.clone();
+        match HotKey::register(keys, move || {
+            this.detail("shortcut pressed");
+            this.bring_to_front();
+        }) {
+            Ok(key) => {
+                self.hotkey.borrow_mut().1 = Some(key);
+                self.say(format_args!("Shortcut {keys} brings this Claude to the front"));
+            }
+            Err(status) => self.say(format_args!(
+                "Couldn't register the shortcut {keys} (system error {status}): another app may already use it"
+            )),
+        }
     }
 
     fn dress_all(&self) {
@@ -399,6 +437,7 @@ impl Overlay {
         let status = match existing {
             Some(status) => status,
             None => {
+                let clicked = Rc::downgrade(self);
                 let opening = Rc::downgrade(self);
                 let chosen = Rc::downgrade(self);
                 let status = Rc::new(Status::new(
@@ -409,6 +448,7 @@ impl Overlay {
                         .places
                         .as_ref()
                         .map(|places| places.root.clone()),
+                    move || clicked.upgrade().is_some_and(|this| this.open_manager()),
                     move || {
                         if let Some(this) = opening.upgrade() {
                             this.refresh_status();
@@ -420,7 +460,7 @@ impl Overlay {
                         }
                     },
                 ));
-                self.say("菜单栏项放上去了");
+                self.say("Menu bar item added");
                 *self.status.borrow_mut() = Some(status.clone());
                 status
             }
@@ -448,17 +488,21 @@ impl Overlay {
         let flip = |look: &mut Look| match choice {
             Choice::Border => look.border = !look.border,
             Choice::Label => look.label = !look.label,
-            Choice::Front => {}
+            Choice::Front | Choice::Manage | Choice::Quit => {}
         };
         match (choice, &self.config.profile) {
             (Choice::Front, _) => self.bring_to_front(),
+            (Choice::Manage, _) => {
+                self.open_manager();
+            }
+            (Choice::Quit, _) => self.quit_claude(),
             // 设置写回文件：下次启动还是这样，命令行里看到的也是这样。
             (_, Some(profile)) => {
                 let mut look = look::load(profile);
                 flip(&mut look);
                 match look::save(profile, &look) {
                     Ok(()) => self.reload_look(),
-                    Err(e) => self.say(format_args!("外观设置存不下来：{e}")),
+                    Err(e) => self.say(format_args!("Can't save the appearance settings: {e}")),
                 }
             }
             (_, None) => {
@@ -468,6 +512,50 @@ impl Overlay {
             }
         }
         self.poke();
+    }
+
+    /// 打开管理窗口并让它选中这个 profile。不知道东西放在哪（探测、测试）就做不了，返回假。
+    ///
+    /// 要选中谁先写在一个小文件里，管理窗口（已经开着的或者刚起来的）自己会来读。
+    fn open_manager(&self) -> bool {
+        let Some(places) = &self.config.places else {
+            return false;
+        };
+        let _ = std::fs::write(crate::manager::select_path(places), &self.config.name);
+        let bundle = crate::manager::path(places);
+        let opened = if tools::exists(&bundle) {
+            // 已经开着就切到前台，没开就打开。
+            tools::open_existing(&bundle, &[])
+        } else {
+            // 没装成应用包：直接起这个程序自己的管理窗口。
+            std::env::current_exe()
+                .map_err(|e| e.to_string())
+                .and_then(|me| {
+                    std::process::Command::new(me)
+                        .arg("manager")
+                        .env(crate::profile::ENV_ROOT, &places.root)
+                        .env(crate::profile::ENV_ORIGINAL, &places.original)
+                        .env(crate::profile::ENV_APPS, &places.apps)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                })
+        };
+        if let Err(e) = &opened {
+            self.say(format_args!("Can't open the manager window: {e}"));
+        }
+        self.detail(format_args!("manager opened={}", opened.is_ok()));
+        true
+    }
+
+    /// 请这个 profile 的 Claude 退出（和在它里面按 ⌘Q 一样，它可以先收尾）。
+    fn quit_claude(&self) {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(self.config.pid);
+        let asked = app.is_some_and(|app| app.terminate());
+        self.detail(format_args!("quit asked={asked}"));
     }
 
     /// 把我们跟的那个应用切到前台。
@@ -512,9 +600,9 @@ impl Overlay {
         let mut flag = std::ffi::OsString::from(procs::USER_DATA_DIR_FLAG);
         flag.push(profile.data_dir());
         self.say(format_args!(
-            "切到前台：直接叫它没有切过去，改经 {} 再叫一次",
+            "Bring to front: asking it directly did not work; trying again through {}",
             if wrapper.is_some() {
-                "包装应用"
+                "the wrapper app"
             } else {
                 "LaunchServices"
             }
@@ -543,14 +631,14 @@ impl Overlay {
                     wanted,
                     actual,
                 } => self.say(format_args!(
-                    "边框摆不到窗口 {target} 的位置上（要的是 {wanted}，实际是 {actual}）：先收起来，等它动了再试"
+                    "Can't place the border where window {target} is (wanted {wanted}, got {actual}): hiding it until the window moves"
                 )),
                 Note::Misordered { target, front } => self.say(format_args!(
-                    "边框排不到窗口 {target} 的正上方（它前面是窗口 {}）：先随它去，等次序变了再试",
-                    front.map_or_else(|| "无".to_owned(), |id| id.to_string())
+                    "Can't order the border right above window {target} (window {} is in front of it): leaving it until the order changes",
+                    front.map_or_else(|| "none".to_owned(), |id| id.to_string())
                 )),
                 Note::Overflow { targets, cap } => self.say(format_args!(
-                    "要画边框的窗口有 {targets} 个，边框最多 {cap} 个：多出来的没有边框"
+                    "{targets} windows need a border and there can be at most {cap} borders: the rest get none"
                 )),
             }
         }
@@ -586,7 +674,7 @@ impl Overlay {
                         self.tracker.borrow_mut().created(slot, number);
                     }
                     self.say(format_args!(
-                        "建了第 {count} 个边框窗口（窗口编号 {}）",
+                        "Created border window number {count} (window id {})",
                         number.unwrap_or(0)
                     ));
                     self.detail(format_args!(
@@ -633,14 +721,15 @@ impl Overlay {
         let now = self.now();
         self.ticks.set(self.ticks.get() + 1);
         if !ffi::pid_alive(self.config.pid) {
-            self.finish("它跟的那个进程已经退出", 0);
+            self.finish("the process it follows has exited", 0);
         }
         if let Some(parent) = self.config.parent
             && ffi::parent_pid() != parent
         {
-            self.finish("监护进程不在了", 0);
+            self.finish("the guard is gone", 0);
         }
         self.reload_look();
+        self.sync_hotkey();
 
         if self.pause.borrow().active() {
             // 暂停着：不碰窗口。只是隔一阵直接问一次系统，免得漏了“恢复”的通知就一直停着。
@@ -648,12 +737,12 @@ impl Overlay {
                 let lifted = self.pause.borrow_mut().review(now, seen);
                 for reason in &lifted {
                     self.say(format_args!(
-                        "没等到“{}”结束的通知，按系统此刻的状态解除",
+                        "No notification that “{}” ended; lifting it based on the system's current state",
                         reason.text()
                     ));
                 }
                 if !lifted.is_empty() && !self.pause.borrow().active() {
-                    self.say("恢复：对齐一次");
+                    self.say("Resumed: aligning once");
                     self.poke();
                     return;
                 }
@@ -674,7 +763,7 @@ impl Overlay {
         }
         let look = self.look.get();
         if !self.config.borders || !(look.border || look.label) {
-            self.stand_down("边框和标签都关着");
+            self.stand_down("border and label are both off");
             self.schedule(IDLE_MS);
             return;
         }
@@ -788,7 +877,7 @@ impl Overlay {
                 unsafe { NSFileHandleDataAvailableNotification },
                 move || {
                     if handle.availableData().length() == 0 {
-                        this.finish("监护进程让它收工", 0);
+                        this.finish("the guard told it to stop", 0);
                     }
                     // 管道里不该有别的东西；真有的话读掉，接着等。
                     handle.waitForDataInBackgroundAndNotify();
@@ -810,7 +899,7 @@ impl Overlay {
             &block,
         );
         if monitor.is_none() {
-            self.say("装不上全局鼠标监听：窗口被拖动时，边框要慢半拍才会跟上");
+            self.say("Can't install the global mouse monitor: borders will lag slightly behind a window being dragged");
         }
         *self.monitor.borrow_mut() = monitor;
     }
@@ -827,14 +916,14 @@ impl Overlay {
 
 pub fn run(config: Config) -> ExitCode {
     let Some((mtm, app)) = super::start(NSApplicationActivationPolicy::Accessory) else {
-        eprintln!("界面只能在主线程上起");
+        eprintln!("The UI can only start on the main thread");
         return ExitCode::FAILURE;
     };
     let lifetime = config.lifetime;
     let hooks = config.hooks;
     let overlay = Rc::new(Overlay::new(mtm, config));
     overlay.say(format_args!(
-        "界面进程起来了：跟 pid {}；{}",
+        "UI process up: following pid {}; {}",
         overlay.config.pid,
         overlay.look.get()
     ));
@@ -855,7 +944,9 @@ pub fn run(config: Config) -> ExitCode {
 
     if let Some(secs) = lifetime {
         let this = overlay.clone();
-        let _ = super::after(secs as f64, move || this.finish("到了给定的时限", 0));
+        let _ = super::after(secs as f64, move || {
+            this.finish("its time limit was reached", 0)
+        });
         // 主线程万一卡住，还有另一个线程兜底。
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(secs + 3));

@@ -57,13 +57,15 @@ impl Agent {
             None => DEFAULT_LABEL.to_owned(),
             Some(label) => label
                 .into_string()
-                .map_err(|_| format!("环境变量 {ENV_LABEL} 不是合法的 UTF-8"))?,
+                .map_err(|_| format!("The environment variable {ENV_LABEL} is not valid UTF-8"))?,
         };
         let dir = match profile::env_path(ENV_AGENTS_DIR)? {
             Some(dir) => dir,
             None => profile::env_path("HOME")?
                 .map(|home| home.join(DEFAULT_AGENTS_DIR))
-                .ok_or_else(|| "没有 HOME 环境变量，定不了任务文件放哪".to_owned())?,
+                .ok_or_else(|| {
+                    "HOME is not set, so there is nowhere to put the job file".to_owned()
+                })?,
         };
         Self::new(places, &label, &dir)
     }
@@ -77,7 +79,7 @@ impl Agent {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
         if !plain {
             return Err(format!(
-                "任务标签 {label:?} 不能用：只能有字母、数字、点、连字符和下划线，不能以点开头"
+                "The job label {label:?} can't be used: only letters, digits, dots, hyphens and underscores, and no leading dot"
             ));
         }
         Ok(Self {
@@ -99,19 +101,27 @@ impl Agent {
     /// 任务文件的内容。`extra` 是额外带进任务环境的设置。
     fn plist_text(&self, places: &Places, extra: &[(&str, String)]) -> Result<String, String> {
         let path = |what: &str, path: &Path| {
-            path.to_str()
-                .map(wrapper::xml_escape)
-                .ok_or_else(|| format!("{what}的路径不是合法的 UTF-8，写不进任务文件"))
+            path.to_str().map(wrapper::xml_escape).ok_or_else(|| {
+                format!(
+                    "The path of {what} is not valid UTF-8 and can't be written to the job file"
+                )
+            })
         };
         let label = wrapper::xml_escape(&self.label);
-        let program = path("程序", &self.program)?;
-        let log = path("日志", Log::helper(places).path())?;
+        let program = path("the program", &self.program)?;
+        let log = path("the log", Log::helper(places).path())?;
         // 位置明着写进去：launchd 启动的进程没有我们终端里的环境变量，助手和它另起的监护进程要看到同一组位置。
         let mut environment = String::new();
         let places = [
-            (profile::ENV_ROOT, path("根目录", &places.root)?),
-            (profile::ENV_ORIGINAL, path("原版", &places.original)?),
-            (profile::ENV_APPS, path("包装应用目录", &places.apps)?),
+            (profile::ENV_ROOT, path("the root folder", &places.root)?),
+            (
+                profile::ENV_ORIGINAL,
+                path("the original", &places.original)?,
+            ),
+            (
+                profile::ENV_APPS,
+                path("the wrapper app folder", &places.apps)?,
+            ),
         ];
         let extra = extra
             .iter()
@@ -169,15 +179,16 @@ impl Agent {
     /// 正在跑的旧助手用的还是原来那份文件，不会被改到一半的程序害死；任务文件也不会只写了半个。
     fn stage(&self, places: &Places, extra: &[(&str, String)]) -> Result<(), String> {
         let text = self.plist_text(places, extra)?;
-        let me = std::env::current_exe().map_err(|e| format!("取不到自己的路径：{e}"))?;
+        let me = std::env::current_exe()
+            .map_err(|e| format!("Can't find this program's own path: {e}"))?;
         let bin = parent_of(&self.program)?;
-        tools::private_dir(bin).map_err(|e| format!("建不了 {}：{e}", bin.display()))?;
+        tools::private_dir(bin).map_err(|e| format!("Can't create {}: {e}", bin.display()))?;
         let staged = bin.join(format!(".{PROGRAM}.new"));
         std::fs::copy(&me, &staged)
             .and_then(|_| std::fs::rename(&staged, &self.program))
             .map_err(|e| {
                 let _ = std::fs::remove_file(&staged);
-                format!("放不了程序到 {}：{e}", self.program.display())
+                format!("Can't put the program at {}: {e}", self.program.display())
             })?;
         // 界面程序跟着放过去：助手重开副本时起的监护进程，要在自己旁边找到它。
         if let Ok(ui) = tools::ui_program() {
@@ -187,18 +198,18 @@ impl Agent {
                 .and_then(|_| std::fs::rename(&staged, &target))
                 .map_err(|e| {
                     let _ = std::fs::remove_file(&staged);
-                    format!("放不了界面程序到 {}：{e}", target.display())
+                    format!("Can't put the UI program at {}: {e}", target.display())
                 })?;
         }
 
         let dir = parent_of(&self.plist)?;
-        std::fs::create_dir_all(dir).map_err(|e| format!("建不了 {}：{e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
         let staged = dir.join(format!(".{}.new", self.label));
         std::fs::write(&staged, text)
             .and_then(|()| std::fs::rename(&staged, &self.plist))
             .map_err(|e| {
                 let _ = std::fs::remove_file(&staged);
-                format!("写不了任务文件 {}：{e}", self.plist.display())
+                format!("Can't write the job file {}: {e}", self.plist.display())
             })
     }
 
@@ -208,7 +219,7 @@ impl Agent {
         for path in [&self.plist, &self.program, &ui] {
             match std::fs::remove_file(path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(format!("删不掉 {}：{e}", path.display()));
+                    return Err(format!("Can't delete {}: {e}", path.display()));
                 }
                 _ => {}
             }
@@ -232,9 +243,9 @@ impl Agent {
         while tools::launchd_loaded(&target) {
             if begun.elapsed() >= UNLOAD_LIMIT {
                 return Err(format!(
-                    "launchd 里的 {} 卸不掉{}",
+                    "Can't unload {} from launchd{}",
                     self.label,
-                    said.err().map(|e| format!("：{e}")).unwrap_or_default()
+                    said.err().map(|e| format!(": {e}")).unwrap_or_default()
                 ));
             }
             std::thread::sleep(POLL);
@@ -256,16 +267,16 @@ impl Agent {
             }
         }
         Err(format!(
-            "launchd 没有装载 {}{}",
+            "launchd did not load {}{}",
             self.plist.display(),
-            said.err().map(|e| format!("：{e}")).unwrap_or_default()
+            said.err().map(|e| format!(": {e}")).unwrap_or_default()
         ))
     }
 }
 
 fn parent_of(path: &Path) -> Result<&Path, String> {
     path.parent()
-        .ok_or_else(|| format!("{} 没有上级目录", path.display()))
+        .ok_or_else(|| format!("{} has no parent folder", path.display()))
 }
 
 /// 现在的环境里设了哪些要带进任务的设置。
@@ -275,7 +286,7 @@ fn passed_on() -> Result<Vec<(&'static str, String)>, String> {
         if let Some(value) = std::env::var_os(key).filter(|value| !value.is_empty()) {
             let value = value
                 .into_string()
-                .map_err(|_| format!("环境变量 {key} 不是合法的 UTF-8，写不进任务文件"))?;
+                .map_err(|_| format!("The environment variable {key} is not valid UTF-8 and can't be written to the job file"))?;
             found.push((key, value));
         }
     }
@@ -295,7 +306,7 @@ pub struct Installed {
 /// 装上（或重装）后台助手：放好程序和任务文件，让 launchd 装载并启动。
 pub fn install(places: &Places) -> Result<Installed, String> {
     tools::private_dir(&places.root)
-        .map_err(|e| format!("建不了 {}：{e}", places.root.display()))?;
+        .map_err(|e| format!("Can't create {}: {e}", places.root.display()))?;
     // 根目录现在一定在了，换成真实路径再写进任务文件。
     let places = places.resettled();
     let agent = Agent::from_env(&places)?;

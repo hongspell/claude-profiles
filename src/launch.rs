@@ -79,10 +79,15 @@ pub fn decide(seen: &Observed) -> Decision {
 impl fmt::Display for Decision {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Activate(pid) => write!(f, "已在运行（pid {pid}），只切到前台"),
-            Self::Launch => write!(f, "用现有副本启动"),
-            Self::CloneThenLaunch => write!(f, "先从原版重新克隆副本，再启动"),
-            Self::Refuse(why) => write!(f, "不启动：{why}"),
+            Self::Activate(pid) => write!(
+                f,
+                "Already running (pid {pid}); only bringing it to the front"
+            ),
+            Self::Launch => write!(f, "Starting with the existing copy"),
+            Self::CloneThenLaunch => {
+                write!(f, "Cloning the copy again from the original, then starting")
+            }
+            Self::Refuse(why) => write!(f, "Not starting: {why}"),
         }
     }
 }
@@ -90,7 +95,10 @@ impl fmt::Display for Decision {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoUsableBundle => write!(f, "副本不能用，原版也不能用来克隆"),
+            Self::NoUsableBundle => write!(
+                f,
+                "The copy is unusable, and the original can't be used to clone a new one"
+            ),
         }
     }
 }

@@ -31,26 +31,26 @@ use crate::geom::Rect;
 /// 滑动、拉伸时每一小步隔多久。和屏幕刷新差不多，像是手在拖。
 const FRAME_MS: u64 = 16;
 
-pub const USAGE: &str = "probe test-window <秒> [设置…] [步骤…]
-设置：
-  regular            当成普通应用（进 Dock、能激活、能全屏）；默认是不进 Dock 的后台应用
-  plain              普通窗口，只待在它出现时的那个空间；默认是哪个空间都看得见（全屏应用上面也看得见）
-  at:<x>,<y>,<宽>,<高>  第一个窗口的位置和大小；默认 80,120,480,320
-步骤（坐标都是窗口服务器的坐标：原点在主屏左上角，y 向下）：
-  wait:<毫秒>
-  move:<x>,<y>             一步摆过去
-  size:<宽>,<高>           一步改大小，左上角不动
-  glide:<x>,<y>,<毫秒>     分成很多小步滑过去，像手在拖
-  stretch:<宽>,<高>,<毫秒>  分成很多小步改大小
-  mini | unmini            最小化、恢复
-  hide | unhide            整个应用隐藏、恢复
-  full                     进入或退出全屏（要 regular 和 plain）
-  open                     再开一个窗口，之后的步骤对它做
-  use:<第几个>             之后的步骤对第几个窗口做
-  close                    关掉当前窗口
-  front | back             把当前窗口排到最前、最后
-  activate                 激活本应用
-  quit                     结束";
+pub const USAGE: &str = "probe test-window <seconds> [setting…] [step…]
+Settings:
+  regular            act as a regular app (in the Dock, can be activated, can go full screen); the default is a background app that stays out of the Dock
+  plain              an ordinary window that stays in the space where it appeared; the default is visible in every space (above full-screen apps too)
+  at:<x>,<y>,<w>,<h>  position and size of the first window; default 80,120,480,320
+Steps (coordinates are window-server coordinates: origin at the top left of the main screen, y pointing down):
+  wait:<ms>
+  move:<x>,<y>             move there in one step
+  size:<w>,<h>             resize in one step, keeping the top left corner in place
+  glide:<x>,<y>,<ms>       glide there in many small steps, like a hand dragging
+  stretch:<w>,<h>,<ms>     resize in many small steps
+  mini | unmini            minimize, restore
+  hide | unhide            hide the whole app, show it again
+  full                     enter or leave full screen (needs regular and plain)
+  open                     open another window; later steps act on it
+  use:<n>                  later steps act on window number n
+  close                    close the current window
+  front | back             order the current window frontmost, backmost
+  activate                 activate this app
+  quit                     quit";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Step {
@@ -105,7 +105,7 @@ pub fn parse(words: &[&str]) -> Result<(Setup, Vec<Step>), String> {
     let mut steps = Vec::new();
     for word in words {
         let (head, tail) = word.split_once(':').unwrap_or((word, ""));
-        let bad = || format!("看不懂 {word:?}");
+        let bad = || format!("Can't make sense of {word:?}");
         let step = match (head, tail) {
             ("regular", "") => {
                 setup.regular = true;
@@ -240,7 +240,7 @@ impl Demo {
         // SAFETY: 窗口由 `self.windows` 留着，关掉时不要它自己再释放一次。
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(&format!(
-            "claude-profiles 测试窗口 {}",
+            "claude-profiles test window {}",
             index + 1
         )));
         window.setCollectionBehavior(if self.setup.plain {
@@ -380,11 +380,11 @@ pub fn run(secs: u64, words: &[&str]) -> ExitCode {
         NSApplicationActivationPolicy::Accessory
     };
     let Some((mtm, app)) = super::start(policy) else {
-        eprintln!("界面只能在主线程上起");
+        eprintln!("The UI can only start on the main thread");
         return ExitCode::FAILURE;
     };
     if super::main_height(mtm).is_none() {
-        eprintln!("没有屏幕，开不了窗口");
+        eprintln!("No screen, so no window can be opened");
         return ExitCode::FAILURE;
     }
     // 步骤词和步骤一一对应（设置词不算），报告“做完了”时带上原话。

@@ -122,7 +122,7 @@ impl Forwarder {
         let log = &self.config.log;
         let shown = route::redact(url);
         if let Err(why) = route::check(url, &conf.scheme) {
-            log.line(format_args!("链接 {shown} 不转：{why}"));
+            log.line(format_args!("Link {shown} not forwarded: {why}"));
             return false;
         }
         let known: Vec<Known> = wrapper::names(&conf.places)
@@ -148,7 +148,7 @@ impl Forwarder {
                 || self.trusted(main, original_team.as_deref());
             if !ok {
                 log.line(format_args!(
-                    "不把 pid {}（{}）当作去处：它的签名和原版不是同一家的",
+                    "Not treating pid {} ({}) as a destination: it is not signed by the same team as the original",
                     main.pid,
                     main.path.display()
                 ));
@@ -163,14 +163,16 @@ impl Forwarder {
             .collect();
         let chosen = match route::plan(&dests, &front) {
             Plan::Nowhere => {
-                log.line(format_args!("链接 {shown} 没有去处"));
+                log.line(format_args!("Link {shown} has nowhere to go"));
                 return false;
             }
             Plan::Deliver(index) => index,
             Plan::Ask(default) => match self.ask(&shown, &dests, default) {
                 Some(index) => index,
                 None => {
-                    log.line(format_args!("链接 {shown}：问了交给谁，没有选"));
+                    log.line(format_args!(
+                        "Link {shown}: asked where to send it, nothing was chosen"
+                    ));
                     return false;
                 }
             },
@@ -178,11 +180,14 @@ impl Forwarder {
         let dest = &dests[chosen];
         match self.deliver(dest, url) {
             Ok(how) => {
-                log.line(format_args!("链接 {shown} → {}（{how}）", dest.label));
+                log.line(format_args!("Link {shown} → {} ({how})", dest.label));
                 true
             }
             Err(why) => {
-                log.line(format_args!("链接 {shown} → {} 没递到：{why}", dest.label));
+                log.line(format_args!(
+                    "Link {shown} → {} not delivered: {why}",
+                    dest.label
+                ));
                 let _ = alert::show(
                     "This link couldn't be handed to Claude",
                     &format!("{shown}\n\nMeant for: {}\nReason: {why}", dest.label),
@@ -253,14 +258,14 @@ impl Forwarder {
         };
         match &dest.target {
             Target::Profile { name, pid } => {
-                let profile =
-                    Profile::new(&places.root, name).map_err(|e| format!("名字不能用：{e}"))?;
+                let profile = Profile::new(&places.root, name)
+                    .map_err(|e| format!("The name can't be used: {e}"))?;
                 let data_dir = profile.data_dir();
                 let how = if pid.is_some() {
-                    "在运行"
+                    "running"
                 } else {
                     self.start(&profile)?;
-                    "先启动了它"
+                    "started it first"
                 };
                 // 带着数据目录的参数：万一它恰好在这一刻退出了，系统新起的那个也不会用错数据目录。
                 tools::open_url_in(&profile.copy_path(), url, &[flag(&data_dir)])?;
@@ -274,7 +279,7 @@ impl Forwarder {
                 if let Some(pid) = pid
                     && !ffi::pid_alive(*pid)
                 {
-                    return Err("它刚刚退出了".to_owned());
+                    return Err("It just exited".to_owned());
                 }
                 let args: Vec<OsString> = data_dir
                     .iter()
@@ -282,9 +287,9 @@ impl Forwarder {
                     .collect();
                 tools::open_url_in(bundle, url, &args)?;
                 Ok(if pid.is_some() {
-                    "在运行"
+                    "running"
                 } else {
-                    "启动了它"
+                    "started it"
                 })
             }
         }
@@ -295,7 +300,7 @@ impl Forwarder {
         let places = &self.config.conf.places;
         let wrapper = places.wrapper_path(profile.name());
         if !wrapper.is_dir() {
-            return Err(format!("找不到它的包装应用 {}", wrapper.display()));
+            return Err(format!("Can't find its wrapper app {}", wrapper.display()));
         }
         tools::open_file(&wrapper)?;
         let data_dir = profile.data_dir();
@@ -306,7 +311,7 @@ impl Forwarder {
             }
             if begun.elapsed() >= START_LIMIT {
                 return Err(format!(
-                    "等了 {} 秒它还没有起来，见它的日志",
+                    "It still was not up after {} seconds; see its log",
                     START_LIMIT.as_secs()
                 ));
             }
@@ -314,7 +319,7 @@ impl Forwarder {
         };
         std::thread::sleep(START_SETTLE);
         if !ffi::pid_alive(pid) {
-            return Err("它起来之后又退出了，见它的日志".to_owned());
+            return Err("It came up and then exited; see its log".to_owned());
         }
         Ok(())
     }

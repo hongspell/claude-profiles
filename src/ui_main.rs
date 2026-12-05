@@ -11,6 +11,7 @@
 mod audit;
 #[allow(dead_code)]
 mod bundle;
+mod disk;
 #[allow(dead_code)]
 mod ffi;
 mod geom;
@@ -33,6 +34,7 @@ mod testdir;
 mod tools;
 mod track;
 mod ui;
+mod usage;
 #[allow(dead_code)]
 mod wrapper;
 
@@ -99,7 +101,7 @@ fn main() -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "这个程序不直接用，见 claude-profiles。\n  ui <名字> <pid> [--borders-off]\n  manager\n  alert <标题> <正文> [日志文件]\n  route <链接>…\n  links handler <协议> | claim <协议> <应用包>\n  probe session | identity | windows [front | <pid>] | watch-windows <秒> [pid…] | test-window <秒> [设置…] [步骤…] | overlay <pid> <秒> [键=值…]"
+        "This program is not meant to be run directly; see claude-profiles.\n  ui <name> <pid> [--borders-off]\n  manager\n  alert <title> <text> [log-file]\n  route <link>…\n  links handler <scheme> | claim <scheme> <app-bundle>\n  probe session | identity | windows [front | <pid>] | watch-windows <seconds> [pid…] | test-window <seconds> [setting…] [step…] | overlay <pid> <seconds> [key=value…]"
     );
     ExitCode::from(2)
 }
@@ -177,7 +179,7 @@ fn links_claim(scheme: &str, app: &str) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(why) => fail(format!("没能接管 {scheme}://：{why}")),
+        Err(why) => fail(format!("Couldn't take over {scheme}://: {why}")),
     }
 }
 
@@ -191,18 +193,18 @@ fn alert(title: &str, text: &str, log: Option<&Path>) -> ExitCode {
     if let Some(path) = log {
         let log = Log::at(path);
         log.line(format_args!(
-            "提示框关掉了：{}",
+            "Alert closed: {}",
             match answer {
-                Some(ui::alert::Answer::Dismissed) => "点了“好”",
-                Some(ui::alert::Answer::Second) => "点了“打开日志”",
-                Some(ui::alert::Answer::TimedOut) => "到了时限，自己关的",
-                None => "没能弹出来",
+                Some(ui::alert::Answer::Dismissed) => "OK clicked",
+                Some(ui::alert::Answer::Second) => "Open Log clicked",
+                Some(ui::alert::Answer::TimedOut) => "timed out and closed itself",
+                None => "could not be shown",
             }
         ));
         if answer == Some(ui::alert::Answer::Second)
             && let Err(e) = tools::open_file(path)
         {
-            log.line(format_args!("打不开日志文件：{e}"));
+            log.line(format_args!("Can't open the log file: {e}"));
         }
     }
     ExitCode::FAILURE
@@ -219,7 +221,7 @@ fn show_ui(name: &str, pid: &str, flags: &[&str]) -> ExitCode {
     };
     let profile = match Profile::new(&places.root, name) {
         Ok(profile) => profile,
-        Err(e) => return fail(format!("名字 {name:?} 不能用：{e}")),
+        Err(e) => return fail(format!("The name {name:?} can't be used: {e}")),
     };
     let number = |key: &str| std::env::var(key).ok()?.parse::<u64>().ok();
     let pair = |key: &str| {

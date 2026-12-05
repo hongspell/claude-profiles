@@ -1,4 +1,4 @@
-//! 一个 profile 的外观设置：颜色、边框、名字标签、菜单栏项。纯计算加一个小文件的读写。
+//! 一个 profile 的外观设置：颜色、边框、名字标签、菜单栏项，还有把它切到前台的全局快捷键。纯计算加一个小文件的读写。
 //!
 //! 存在 `<root>/profiles/<名字>/look`，每行 `键=值`。文件没有、缺项、有读不懂的项都不算错：
 //! 缺的和读不懂的用默认值，界面不能因为一个设置文件就起不来。
@@ -82,6 +82,158 @@ impl fmt::Display for Color {
     }
 }
 
+/// 一个全局快捷键：哪个键（键盘上的位置编号），加上哪几个修饰键。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shortcut {
+    pub code: u16,
+    pub command: bool,
+    pub control: bool,
+    pub option: bool,
+    pub shift: bool,
+}
+
+/// 认得的键：写法，和它在键盘上的位置编号（美式键盘的排法；编号说的是位置，不是印着的字）。
+const KEYS: [(&str, u16); 49] = [
+    ("a", 0),
+    ("s", 1),
+    ("d", 2),
+    ("f", 3),
+    ("h", 4),
+    ("g", 5),
+    ("z", 6),
+    ("x", 7),
+    ("c", 8),
+    ("v", 9),
+    ("b", 11),
+    ("q", 12),
+    ("w", 13),
+    ("e", 14),
+    ("r", 15),
+    ("y", 16),
+    ("t", 17),
+    ("1", 18),
+    ("2", 19),
+    ("3", 20),
+    ("4", 21),
+    ("6", 22),
+    ("5", 23),
+    ("9", 25),
+    ("7", 26),
+    ("8", 28),
+    ("0", 29),
+    ("o", 31),
+    ("u", 32),
+    ("i", 34),
+    ("p", 35),
+    ("l", 37),
+    ("j", 38),
+    ("k", 40),
+    ("n", 45),
+    ("m", 46),
+    ("space", 49),
+    ("f1", 122),
+    ("f2", 120),
+    ("f3", 99),
+    ("f4", 118),
+    ("f5", 96),
+    ("f6", 97),
+    ("f7", 98),
+    ("f8", 100),
+    ("f9", 101),
+    ("f10", 109),
+    ("f11", 103),
+    ("f12", 111),
+];
+
+impl Shortcut {
+    /// 这个键认不认得。不认得的不能当快捷键（存不下来，也显示不出来）。
+    pub fn knows(code: u16) -> bool {
+        KEYS.iter().any(|(_, known)| *known == code)
+    }
+
+    fn key(self) -> &'static str {
+        KEYS.iter()
+            .find(|(_, code)| *code == self.code)
+            .map_or("?", |(name, _)| name)
+    }
+
+    /// 是不是功能键（F1 到 F12）。它们可以不带修饰键单独用。
+    fn is_function_key(self) -> bool {
+        self.key().starts_with('f') && self.key().len() > 1
+    }
+
+    /// 能不能用：字母、数字、空格至少要带 ⌘、⌃、⌥ 里的一个，不然平时打字就会碰到它。
+    pub fn usable(self) -> bool {
+        Self::knows(self.code)
+            && (self.command || self.control || self.option || self.is_function_key())
+    }
+
+    /// `ctrl+opt+1`、`cmd+shift+f5` 这样的写法。
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut shortcut = Self {
+            code: u16::MAX,
+            command: false,
+            control: false,
+            option: false,
+            shift: false,
+        };
+        for part in text.split('+') {
+            match part.trim().to_ascii_lowercase().as_str() {
+                "cmd" | "command" => shortcut.command = true,
+                "ctrl" | "control" => shortcut.control = true,
+                "opt" | "option" | "alt" => shortcut.option = true,
+                "shift" => shortcut.shift = true,
+                key => {
+                    if shortcut.code != u16::MAX {
+                        return None;
+                    }
+                    shortcut.code = KEYS.iter().find(|(name, _)| *name == key)?.1;
+                }
+            }
+        }
+        shortcut.usable().then_some(shortcut)
+    }
+
+    /// 画在界面上的样子：`⌃⌥1`、`⇧⌘F5`。
+    // 只有界面那个程序用得着。
+    #[allow(dead_code)]
+    pub fn symbols(self) -> String {
+        let mut text = String::new();
+        for (held, sign) in [
+            (self.control, '⌃'),
+            (self.option, '⌥'),
+            (self.shift, '⇧'),
+            (self.command, '⌘'),
+        ] {
+            if held {
+                text.push(sign);
+            }
+        }
+        match self.key() {
+            "space" => text.push_str("Space"),
+            key => text.push_str(&key.to_ascii_uppercase()),
+        }
+        text
+    }
+}
+
+/// 存进文件、打在命令行上的写法，和 [`Shortcut::parse`] 认的是同一种。
+impl fmt::Display for Shortcut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (held, name) in [
+            (self.command, "cmd"),
+            (self.control, "ctrl"),
+            (self.option, "opt"),
+            (self.shift, "shift"),
+        ] {
+            if held {
+                write!(f, "{name}+")?;
+            }
+        }
+        f.write_str(self.key())
+    }
+}
+
 /// 一个 profile 的外观设置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Look {
@@ -94,6 +246,8 @@ pub struct Look {
     pub label: bool,
     /// 在菜单栏放一个带颜色的字。
     pub menu: bool,
+    /// 在哪都能按的快捷键：把它的 Claude 切到前台。只在它运行着的时候管用。
+    pub shortcut: Option<Shortcut>,
 }
 
 impl Look {
@@ -104,12 +258,13 @@ impl Look {
             width: DEFAULT_WIDTH,
             label: true,
             menu: true,
+            shortcut: None,
         }
     }
 
     /// 有没有任何要画的东西。一样都不要的话，界面进程根本不用起。
     pub fn wants_anything(&self) -> bool {
-        self.border || self.label || self.menu
+        self.border || self.label || self.menu || self.shortcut.is_some()
     }
 
     /// 改一项。键或值不认识时说明能填什么。
@@ -117,33 +272,43 @@ impl Look {
         let switch = |value: &str| match value {
             "on" | "开" => Ok(true),
             "off" | "关" => Ok(false),
-            _ => Err(format!("{key} 只能是 on 或 off，不是 {value:?}")),
+            _ => Err(format!("{key} must be on or off, not {value:?}")),
         };
         match key {
             "color" => {
                 self.color = Color::parse(value).ok_or_else(|| {
                     let names: Vec<&str> = PALETTE.iter().map(|(name, _)| *name).collect();
                     format!(
-                        "颜色 {value:?} 看不懂：写成 #rrggbb，或者用这几个名字之一：{}",
-                        names.join("、")
+                        "Can't make sense of the color {value:?}: write #rrggbb, or use one of these names: {}",
+                        names.join(", ")
                     )
                 })?;
             }
             "border" => self.border = switch(value)?,
             "label" => self.label = switch(value)?,
             "menu" => self.menu = switch(value)?,
+            "shortcut" => {
+                self.shortcut = match value {
+                    "none" | "off" | "" => None,
+                    keys => Some(Shortcut::parse(keys).ok_or_else(|| {
+                        format!(
+                            "Can't make sense of the shortcut {keys:?}: write something like ctrl+opt+1 or cmd+shift+f5 (a letter, a digit, space or f1–f12, with at least one of cmd, ctrl, opt), or none"
+                        )
+                    })?),
+                };
+            }
             "width" => {
                 self.width = value
                     .parse::<u8>()
                     .ok()
                     .filter(|width| (MIN_WIDTH..=MAX_WIDTH).contains(width))
                     .ok_or_else(|| {
-                        format!("边框粗细要在 {MIN_WIDTH} 到 {MAX_WIDTH} 之间，不是 {value:?}")
+                        format!("The border width must be between {MIN_WIDTH} and {MAX_WIDTH}, not {value:?}")
                     })?;
             }
             _ => {
                 return Err(format!(
-                    "没有 {key:?} 这一项。能改的有：color、border、width、label、menu"
+                    "There is no setting {key:?}. The ones you can change: color, border, width, label, menu, shortcut"
                 ));
             }
         }
@@ -152,14 +317,19 @@ impl Look {
 
     fn to_text(self) -> String {
         let switch = |on: bool| if on { "on" } else { "off" };
-        format!(
+        let mut text = format!(
             "color={}\nborder={}\nwidth={}\nlabel={}\nmenu={}\n",
             self.color,
             switch(self.border),
             self.width,
             switch(self.label),
             switch(self.menu)
-        )
+        );
+        // 没设就不写这一行：旧版本读到不认识的行会跳过，但没必要给它看。
+        if let Some(shortcut) = self.shortcut {
+            text.push_str(&format!("shortcut={shortcut}\n"));
+        }
+        text
     }
 
     /// 从文件内容读。读不懂的行跳过，没写到的项保持 `self` 原来的值。
@@ -175,19 +345,23 @@ impl Look {
 
 impl fmt::Display for Look {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let switch = |on: bool| if on { "开" } else { "关" };
-        write!(f, "颜色 {}", self.color)?;
+        let switch = |on: bool| if on { "on" } else { "off" };
+        write!(f, "color {}", self.color)?;
         if let Some(name) = self.color.name() {
-            write!(f, "（{name}）")?;
+            write!(f, " ({name})")?;
         }
         write!(
             f,
-            "；边框 {}，粗 {}；名字标签 {}；菜单栏项 {}",
+            "; window border {}, width {}; name label {}; menu bar item {}",
             switch(self.border),
             self.width,
             switch(self.label),
             switch(self.menu)
-        )
+        )?;
+        if let Some(shortcut) = self.shortcut {
+            write!(f, "; shortcut {shortcut}")?;
+        }
+        Ok(())
     }
 }
 
@@ -314,7 +488,8 @@ mod tests {
                 border: false,
                 width: 5,
                 label: false,
-                menu: false
+                menu: false,
+                shortcut: None,
             }
         );
         assert!(!look.wants_anything());
@@ -388,5 +563,54 @@ mod tests {
         assert_eq!(letter("个人 side"), "S");
         assert_eq!(letter("试用"), "");
         assert_eq!(letter(""), "");
+    }
+
+    #[test]
+    fn shortcuts_are_read_written_and_shown() {
+        let keys = Shortcut::parse("Ctrl+Opt+1").expect("认得");
+        assert_eq!((keys.code, keys.control, keys.option), (18, true, true));
+        assert_eq!(keys.to_string(), "ctrl+opt+1");
+        assert_eq!(keys.symbols(), "⌃⌥1");
+        assert_eq!(
+            Shortcut::parse("cmd+shift+f5")
+                .map(Shortcut::symbols)
+                .as_deref(),
+            Some("⇧⌘F5")
+        );
+        assert_eq!(
+            Shortcut::parse("opt+space")
+                .map(Shortcut::symbols)
+                .as_deref(),
+            Some("⌥Space")
+        );
+        // 功能键可以单独用；字母数字不行，只带 shift 也不行。
+        assert!(Shortcut::parse("f8").is_some());
+        assert_eq!(Shortcut::parse("k"), None);
+        assert_eq!(Shortcut::parse("shift+k"), None);
+        assert_eq!(Shortcut::parse("ctrl+a+b"), None);
+        assert_eq!(Shortcut::parse("ctrl+nosuchkey"), None);
+        assert_eq!(Shortcut::parse("ctrl"), None);
+        assert!(Shortcut::knows(18) && !Shortcut::knows(53));
+    }
+
+    #[test]
+    fn the_shortcut_survives_a_round_trip_through_the_file() {
+        let mut look = Look::with_color(PALETTE[0].1);
+        assert!(!look.to_text().contains("shortcut"));
+        look.set("shortcut", "cmd+opt+k").expect("设上");
+        let back = Look::with_color(PALETTE[1].1).overlaid_with(&look.to_text());
+        assert_eq!(back.shortcut, look.shortcut);
+        assert!(look.to_string().ends_with("; shortcut cmd+opt+k"));
+        look.set("shortcut", "none").expect("清掉");
+        assert_eq!(look.shortcut, None);
+        assert!(look.set("shortcut", "k").is_err());
+        // 什么都不画、只留一个快捷键，界面进程也得起来。
+        let mut quiet = Look::with_color(PALETTE[0].1);
+        for key in ["border", "label", "menu"] {
+            quiet.set(key, "off").expect("关掉");
+        }
+        assert!(!quiet.wants_anything());
+        quiet.set("shortcut", "f8").expect("设上");
+        assert!(quiet.wants_anything());
     }
 }

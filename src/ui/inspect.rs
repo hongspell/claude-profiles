@@ -29,12 +29,33 @@ pub fn run(words: &[&str]) -> Option<ExitCode> {
             render_chooser(count.parse().ok()?, look, Path::new(out))
         }
         ["render", "badges", out] => render_badges(Path::new(out)),
+        ["render", "motion", look, out] => {
+            use objc2_app_kit::NSApplicationActivationPolicy;
+            let (mtm, _app) = super::start(NSApplicationActivationPolicy::Accessory)?;
+            let done = super::glow::motion_sheet(mtm, *look == "dark", Path::new(out));
+            report(done, Path::new(out))
+        }
         ["render", "manager", look, out] => render_manager(look, Path::new(out)),
         ["render", "menu", look, out] => {
             use objc2_app_kit::NSApplicationActivationPolicy;
             let (mtm, _app) = super::start(NSApplicationActivationPolicy::Accessory)?;
             let done = status::render_panel(mtm, *look == "dark", Path::new(out));
             report(done, Path::new(out))
+        }
+        ["spoken", what] => {
+            use objc2_app_kit::NSApplicationActivationPolicy;
+            let (mtm, _app) = super::start(NSApplicationActivationPolicy::Accessory)?;
+            let lines = match *what {
+                "manager" | "manager-empty" | "manager-many" => {
+                    super::manager::spoken_tree(mtm, sample_count(what))
+                }
+                "menu" => status::spoken_tree(mtm),
+                _ => return None,
+            };
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
         }
         _ => return None,
     })
@@ -47,7 +68,7 @@ fn render_chooser(count: usize, look: &str, out: &Path) -> ExitCode {
         "dark" => true,
         "light" => false,
         _ => {
-            eprintln!("外观只能是 light 或 dark");
+            eprintln!("The appearance must be light or dark");
             return ExitCode::from(2);
         }
     };
@@ -85,8 +106,21 @@ fn render_manager(look: &str, out: &Path) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let dark = look.starts_with("dark");
-    let empty = look.ends_with("-empty");
-    report(super::manager::render(mtm, dark, empty, out), out)
+    report(
+        super::manager::render(mtm, dark, sample_count(look), out),
+        out,
+    )
+}
+
+/// 管理窗口的探测里放几个做样子的 profile：名字以 `-empty` 结尾是一个都没有，`-many` 是多到要滚，否则四个。
+fn sample_count(what: &str) -> usize {
+    if what.ends_with("-empty") {
+        0
+    } else if what.ends_with("-many") {
+        14
+    } else {
+        4
+    }
 }
 
 /// 把调色板里每种颜色的菜单栏徽标画成一张 TIFF：深浅两种菜单栏底色，各带一个有红点的。
@@ -102,19 +136,21 @@ fn render_badges(out: &Path) -> ExitCode {
         .map(|((_, color), letter)| (letter.to_owned(), *color))
         .collect();
     let done = status::sample_sheet(&samples, 4.0)
-        .ok_or_else(|| "画不出来".to_owned())
-        .and_then(|data| std::fs::write(out, data.to_vec()).map_err(|e| format!("写不了：{e}")));
+        .ok_or_else(|| "can't render it".to_owned())
+        .and_then(|data| {
+            std::fs::write(out, data.to_vec()).map_err(|e| format!("can't write it: {e}"))
+        });
     report(done, out)
 }
 
 fn report(done: Result<(), String>, out: &Path) -> ExitCode {
     match done {
         Ok(()) => {
-            println!("写好了 {}", out.display());
+            println!("Wrote {}", out.display());
             ExitCode::SUCCESS
         }
         Err(why) => {
-            eprintln!("没画成：{why}");
+            eprintln!("Rendering failed: {why}");
             ExitCode::FAILURE
         }
     }
@@ -140,7 +176,7 @@ fn set_handler(scheme: &str, app: &str) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(why) => {
-            eprintln!("没改成：{why}");
+            eprintln!("The change failed: {why}");
             ExitCode::FAILURE
         }
     }
@@ -167,7 +203,7 @@ fn url_sink(secs: u64) -> ExitCode {
 /// 每个窗口一行，字段之间用空格隔开，测试脚本直接按这个格式读。
 fn windows(pid: Option<i32>) -> ExitCode {
     let Some(all) = windows::all() else {
-        eprintln!("拿不到窗口列表（没有图形会话？）");
+        eprintln!("Can't get the window list (no graphical session?)");
         return ExitCode::FAILURE;
     };
     // 屏幕上那些窗口从前到后的次序：数字越小越靠前。
@@ -197,7 +233,7 @@ fn windows(pid: Option<i32>) -> ExitCode {
                 );
             }
             println!(
-                "pid {pid}：窗口 {} 个，其中在屏幕上 {} 个；全系统 {} 个",
+                "pid {pid}: {} windows, {} of them on screen; {} system-wide",
                 mine.len(),
                 mine.iter().filter(|window| window.on_screen).count(),
                 all.len()
@@ -218,9 +254,13 @@ fn windows(pid: Option<i32>) -> ExitCode {
             }
             owners.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
             for (pid, owner, total, shown) in &owners {
-                println!("pid {pid} {owner}：窗口 {total} 个，其中在屏幕上 {shown} 个");
+                println!("pid {pid} {owner}: {total} windows, {shown} of them on screen");
             }
-            println!("全系统窗口 {} 个，在屏幕上 {} 个", all.len(), order.len());
+            println!(
+                "{} windows system-wide, {} on screen",
+                all.len(),
+                order.len()
+            );
         }
     }
     ExitCode::SUCCESS
@@ -244,13 +284,13 @@ fn describe(window: &windows::WindowInfo) -> String {
 /// 此刻屏幕上的窗口，从最前面到最后面，每个一行。
 fn front() -> ExitCode {
     let Some(shown) = windows::on_screen() else {
-        eprintln!("拿不到窗口列表（没有图形会话？）");
+        eprintln!("Can't get the window list (no graphical session?)");
         return ExitCode::FAILURE;
     };
     for (depth, window) in shown.iter().enumerate() {
         println!("depth={depth} {}", describe(window));
     }
-    println!("在屏幕上的窗口 {} 个", shown.len());
+    println!("{} windows on screen", shown.len());
     ExitCode::SUCCESS
 }
 
@@ -264,7 +304,7 @@ fn watch_windows(secs: u64, pids: &[i32]) -> ExitCode {
     while started.elapsed() < Duration::from_secs(secs) {
         let asked = Instant::now();
         let Some(shown) = windows::on_screen() else {
-            eprintln!("拿不到窗口列表（没有图形会话？）");
+            eprintln!("Can't get the window list (no graphical session?)");
             return ExitCode::FAILURE;
         };
         spent += asked.elapsed();
@@ -279,7 +319,7 @@ fn watch_windows(secs: u64, pids: &[i32]) -> ExitCode {
             .collect();
         if now != before {
             println!(
-                "--- {} 毫秒：屏幕上共 {} 个窗口",
+                "--- {} ms: {} windows on screen",
                 started.elapsed().as_millis(),
                 shown.len()
             );
@@ -291,7 +331,7 @@ fn watch_windows(secs: u64, pids: &[i32]) -> ExitCode {
         std::thread::sleep(Duration::from_millis(25));
     }
     println!(
-        "结束：取了 {samples} 次窗口列表，平均每次 {} 微秒",
+        "Done: took the window list {samples} times, {} µs each on average",
         spent.as_micros() / u128::from(samples.max(1))
     );
     ExitCode::SUCCESS
@@ -302,7 +342,7 @@ fn watch_windows(secs: u64, pids: &[i32]) -> ExitCode {
 /// 以及试验用的 `behavior=<数>`、测试钩子 `pause=<何时>:<多久>`、`leak=<何时>:<几个>`（毫秒）、
 /// `deaf=on`（不理会锁屏和睡眠：测试可能正好在锁着屏的时候跑）。
 fn overlay(pid: i32, secs: u64, options: &[&str]) -> ExitCode {
-    let mut name = "探测".to_owned();
+    let mut name = "probe".to_owned();
     let mut look = Look::with_color(Color::rgb(0xe8, 0x73, 0x5a));
     // 探测多半是看边框的：菜单栏项要了才放（`menu=on`）。
     look.menu = false;
@@ -315,7 +355,7 @@ fn overlay(pid: i32, secs: u64, options: &[&str]) -> ExitCode {
     };
     for option in options {
         let Some((key, value)) = option.split_once('=') else {
-            eprintln!("看不懂 {option:?}：选项要写成 键=值");
+            eprintln!("Can't make sense of {option:?}: options are written key=value");
             return ExitCode::from(2);
         };
         let done = match key {
@@ -328,18 +368,18 @@ fn overlay(pid: i32, secs: u64, options: &[&str]) -> ExitCode {
                 let radix = if digits.len() == value.len() { 10 } else { 16 };
                 usize::from_str_radix(digits, radix)
                     .map(|bits| behavior = Some(bits))
-                    .map_err(|_| format!("behavior 要是一个数，不是 {value:?}"))
+                    .map_err(|_| format!("behavior must be a number, not {value:?}"))
             }
             "pause" => pair(value)
                 .map(|at| hooks.pause = Some(at))
-                .ok_or_else(|| format!("pause 要写成 何时:多久，不是 {value:?}")),
+                .ok_or_else(|| format!("pause is written when:how-long, not {value:?}")),
             "deaf" => match value {
                 "on" => {
                     hooks.deaf = true;
                     Ok(())
                 }
                 "off" => Ok(()),
-                _ => Err(format!("deaf 只能是 on 或 off，不是 {value:?}")),
+                _ => Err(format!("deaf must be on or off, not {value:?}")),
             },
             "allowed" => match value {
                 "on" => Ok(()),
@@ -347,11 +387,11 @@ fn overlay(pid: i32, secs: u64, options: &[&str]) -> ExitCode {
                     borders = false;
                     Ok(())
                 }
-                _ => Err(format!("allowed 只能是 on 或 off，不是 {value:?}")),
+                _ => Err(format!("allowed must be on or off, not {value:?}")),
             },
             "leak" => pair(value)
                 .map(|(at, count)| hooks.leak = Some((at, count as usize)))
-                .ok_or_else(|| format!("leak 要写成 何时:几个，不是 {value:?}")),
+                .ok_or_else(|| format!("leak is written when:how-many, not {value:?}")),
             _ => look.set(key, value),
         };
         if let Err(why) = done {
@@ -381,7 +421,7 @@ fn overlay(pid: i32, secs: u64, options: &[&str]) -> ExitCode {
 fn identity() -> ExitCode {
     match super::identifier() {
         Some(id) => println!("identifier={id}"),
-        None => println!("identifier=（没有）"),
+        None => println!("identifier=(none)"),
     }
     ExitCode::SUCCESS
 }
@@ -399,7 +439,7 @@ fn session() -> ExitCode {
             ExitCode::SUCCESS
         }
         None => {
-            eprintln!("问不到会话状态（没有图形会话？）");
+            eprintln!("Can't get the session state (no graphical session?)");
             ExitCode::FAILURE
         }
     }

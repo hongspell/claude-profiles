@@ -99,7 +99,7 @@ impl Attendant<'_> {
             match self.successor() {
                 Some(next) => {
                     self.log.line(format_args!(
-                        "Claude 自己重启了（pid {pid} → {next}），接着监护"
+                        "Claude restarted itself (pid {pid} → {next}); still guarding"
                     ));
                     pid = next;
                 }
@@ -165,7 +165,7 @@ impl Attendant<'_> {
                 // 别的用户的另一个进程了：Claude 早就退出了。
                 Err(e) if e.raw_os_error() == Some(libc::EPERM) => {
                     self.log.line(format_args!(
-                        "pid {claude} 已经是别的用户的进程了，当作 Claude 已经退出"
+                        "pid {claude} now belongs to another user; treating Claude as exited"
                     ));
                     break;
                 }
@@ -174,7 +174,7 @@ impl Attendant<'_> {
                     if !deaf {
                         deaf = true;
                         self.log.line(format_args!(
-                            "等不了 pid {claude} 的退出事件（{e}），改成每秒看一次"
+                            "Can't wait for the exit of pid {claude} ({e}); checking once a second instead"
                         ));
                     }
                     // 退出事件收不到，界面进程走没走就自己问。
@@ -212,12 +212,12 @@ impl Attendant<'_> {
         match claim::claim(scheme, &router::path(self.places)) {
             Ok(Claimed::Kept) => {}
             Ok(Claimed::Took(before)) => self.log.line(format_args!(
-                "{scheme}:// 链接拿回来交给路由了（刚才在 {} 手里）",
-                before.map_or_else(|| "没有应用".to_owned(), |app| app.display().to_string())
+                "{scheme}:// links taken back for the router (they were with {})",
+                before.map_or_else(|| "no app".to_owned(), |app| app.display().to_string())
             )),
-            Err(e) => self
-                .log
-                .line(format_args!("没能把 {scheme}:// 链接拿回来交给路由：{e}")),
+            Err(e) => self.log.line(format_args!(
+                "Couldn't take the {scheme}:// links back for the router: {e}"
+            )),
         }
     }
 
@@ -235,12 +235,12 @@ impl Attendant<'_> {
         let source = tools::ui_program()?;
         let program = ui_program_path(self.places, self.profile);
         if let Some(dir) = program.parent() {
-            tools::private_dir(dir).map_err(|e| format!("建不了 {}：{e}", dir.display()))?;
+            tools::private_dir(dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
         }
         // 先删再复制：换一个新文件，不去改写可能还在被执行的旧文件。
         let _ = std::fs::remove_file(&program);
         std::fs::copy(&source, &program)
-            .map_err(|e| format!("复制不出 {}：{e}", program.display()))?;
+            .map_err(|e| format!("Can't copy {}: {e}", program.display()))?;
         Ok(program)
     }
 
@@ -266,20 +266,20 @@ impl Attendant<'_> {
                 .stdout(Stdio::null())
                 .stderr(stderr)
                 .spawn()
-                .map_err(|e| format!("起不了 {}：{e}", program.display()))
+                .map_err(|e| format!("Can't start {}: {e}", program.display()))
         });
         match spawned {
             Ok(child) => {
                 self.log.line(format_args!(
-                    "起了界面进程（pid {}）{}",
+                    "Spawned the UI process (pid {}){}",
                     child.id(),
-                    if borders { "" } else { "，不画边框" }
+                    if borders { "" } else { ", window borders off" }
                 ));
                 Ui::Running { child, borders }
             }
             Err(why) => {
                 self.log.line(format_args!(
-                    "界面进程没起来：{why}。这次运行没有边框和菜单栏项"
+                    "The UI process did not start: {why}. This run has no window border or menu bar item"
                 ));
                 Ui::Off
             }
@@ -297,12 +297,12 @@ impl Attendant<'_> {
             // 它自己说该走了（到了测试给的时限之类）：不再起。
             Some(0) => {
                 self.log
-                    .line(format_args!("界面进程（pid {pid}）自己结束了"));
+                    .line(format_args!("The UI process (pid {pid}) exited on its own"));
                 Ui::Off
             }
             Some(EXIT_TOO_MANY_WINDOWS) if borders => {
                 let text = format!(
-                    "{}：界面进程的窗口数超过了上限，边框已停用（重开这个 profile 后恢复）",
+                    "{}: the UI process went over its window limit, so the window border is off (it comes back when this profile is reopened)",
                     self.profile.name()
                 );
                 self.log.line(&text);
@@ -320,16 +320,18 @@ impl Attendant<'_> {
             }
             other => {
                 *restarts += 1;
-                let how =
-                    other.map_or_else(|| "被信号结束".to_owned(), |code| format!("退出码 {code}"));
+                let how = other.map_or_else(
+                    || "killed by a signal".to_owned(),
+                    |code| format!("exit code {code}"),
+                );
                 if *restarts > UI_RESTARTS {
                     self.log.line(format_args!(
-                        "界面进程（pid {pid}）又意外退出了（{how}），已经重起过 {UI_RESTARTS} 次，这次运行不再起它"
+                        "The UI process (pid {pid}) exited unexpectedly again ({how}); it has been restarted {UI_RESTARTS} times already and will not be started again this run"
                     ));
                     Ui::Off
                 } else {
                     self.log.line(format_args!(
-                        "界面进程（pid {pid}）意外退出（{how}），{} 秒后重起（第 {restarts} 次）",
+                        "The UI process (pid {pid}) exited unexpectedly ({how}); restarting in {} seconds (attempt {restarts})",
                         UI_RESTART_DELAY.as_secs()
                     ));
                     Ui::Retry {
@@ -359,7 +361,7 @@ impl Attendant<'_> {
             }
         }
         self.log.line(format_args!(
-            "界面进程（pid {}）没有自己退出，结束它",
+            "The UI process (pid {}) did not exit on its own; ending it",
             child.id()
         ));
         let _ = child.kill();
@@ -384,7 +386,8 @@ impl Attendant<'_> {
         if !relaunching {
             return None;
         }
-        self.log.line("Claude 在自己重启，等新的实例出现");
+        self.log
+            .line("Claude is restarting itself; waiting for the new instance");
         let begun = Instant::now();
         while begun.elapsed() < RELAUNCH_LIMIT {
             if let Some(found) = self.look_for_successor(&copy, &data_dir) {
@@ -393,7 +396,7 @@ impl Attendant<'_> {
             std::thread::sleep(POLL);
         }
         self.log.line(format_args!(
-            "等了 {} 秒，没有等到重启出来的实例",
+            "Waited {} seconds; the restarted instance never appeared",
             RELAUNCH_LIMIT.as_secs()
         ));
         None
@@ -410,7 +413,7 @@ impl Attendant<'_> {
         }
         let stray = stray_main(copy, data_dir)?;
         self.log.line(format_args!(
-            "这个副本有一个实例在跑（pid {stray}），但它没带这个 profile 的数据目录参数：多半是 Claude 自己重启时把参数丢了。不跟它，监护到此为止"
+            "An instance of this copy is running (pid {stray}) without this profile's data folder argument: most likely Claude dropped the argument when it restarted itself. Not following it; the guard stops here"
         ));
         Some(None)
     }

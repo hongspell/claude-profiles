@@ -118,10 +118,12 @@ pub fn render(
             NSAppearanceNameAqua
         }
     };
-    let appearance = NSAppearance::appearanceNamed(name).ok_or("没有这个外观")?;
+    let appearance = NSAppearance::appearanceNamed(name).ok_or("No such appearance")?;
     window.setAppearance(Some(&appearance));
     built.alert.layout();
-    let view = window.contentView().ok_or("这个框没有内容")?;
+    let view = window
+        .contentView()
+        .ok_or("This panel has no content view")?;
     super::write_png(&view, if dark { 0.17 } else { 0.93 }, out)
 }
 

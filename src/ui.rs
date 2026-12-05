@@ -6,11 +6,13 @@
 //! 这里是几样大家都用的小工具：起 AppKit、定时器、订阅通知、屏幕尺寸。
 
 pub mod alert;
+pub mod ax;
 pub mod border;
 pub mod chooser;
 pub mod demo;
 pub mod forward;
 pub mod glow;
+pub mod hotkey;
 pub mod inspect;
 pub mod links;
 pub mod manager;
@@ -56,7 +58,7 @@ pub(crate) fn write_png(view: &NSView, shade: f64, out: &std::path::Path) -> Res
     let bounds = view.bounds();
     let bitmap = view
         .bitmapImageRepForCachingDisplayInRect(bounds)
-        .ok_or("建不了位图")?;
+        .ok_or("Can't create the bitmap")?;
     if let Some(context) = NSGraphicsContext::graphicsContextWithBitmapImageRep(&bitmap) {
         let before = NSGraphicsContext::currentContext();
         NSGraphicsContext::setCurrentContext(Some(&context));
@@ -70,12 +72,12 @@ pub(crate) fn write_png(view: &NSView, shade: f64, out: &std::path::Path) -> Res
     let png = unsafe {
         bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
     }
-    .ok_or("转不成 PNG")?;
-    let path = out.to_str().ok_or("输出路径不是 UTF-8")?;
+    .ok_or("Can't convert it to PNG")?;
+    let path = out.to_str().ok_or("The output path is not UTF-8")?;
     if png.writeToFile_atomically(&NSString::from_str(path), true) {
         Ok(())
     } else {
-        Err(format!("写不了 {path}"))
+        Err(format!("Can't write {path}"))
     }
 }
 

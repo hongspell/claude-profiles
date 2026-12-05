@@ -36,7 +36,7 @@ pub struct Created {
 }
 
 fn named(places: &Places, name: &str) -> Result<Profile, String> {
-    Profile::new(&places.root, name).map_err(|e| format!("名字 {name:?} 不能用：{e}"))
+    Profile::new(&places.root, name).map_err(|e| format!("The name {name:?} can't be used: {e}"))
 }
 
 /// 一个已经建好的 profile。
@@ -44,7 +44,7 @@ pub fn existing(places: &Places, name: &str) -> Result<Profile, String> {
     let profile = named(places, name)?;
     if !tools::exists(&wrapper::path(places, &profile)) {
         return Err(format!(
-            "没有叫 {name} 的 profile（用 profile create {name} 建）"
+            "There is no profile named {name} (create it with profile create {name})"
         ));
     }
     Ok(profile)
@@ -54,26 +54,31 @@ pub fn existing(places: &Places, name: &str) -> Result<Profile, String> {
 pub fn create(places: &Places, name: &str) -> Result<Created, String> {
     named(places, name)?;
     tools::private_dir(&places.root)
-        .map_err(|e| format!("建不了 {}：{e}", places.root.display()))?;
+        .map_err(|e| format!("Can't create {}: {e}", places.root.display()))?;
     std::fs::create_dir_all(&places.apps)
-        .map_err(|e| format!("建不了 {}：{e}", places.apps.display()))?;
+        .map_err(|e| format!("Can't create {}: {e}", places.apps.display()))?;
     // 目录现在都在了，换成真实路径再往下用（要写进包装应用，也要和系统报的路径比较）。
     let places = places.resettled();
     let profile = named(&places, name)?;
     let existed = tools::exists(&wrapper::path(&places, &profile));
 
     tools::private_dir(&profile.dir())
-        .map_err(|e| format!("建不了 {}：{e}", profile.dir().display()))?;
+        .map_err(|e| format!("Can't create {}: {e}", profile.dir().display()))?;
     let _lock = match tools::try_lock(&profile.lock_path()) {
         Ok(Some(lock)) => lock,
-        Ok(None) => return Err(format!("{name} 正在启动或运行，先退出它再试")),
-        Err(e) => return Err(format!("拿不了 {name} 的锁：{e}")),
+        Ok(None) => {
+            return Err(format!(
+                "{name} is starting or running; quit it first, then try again"
+            ));
+        }
+        Err(e) => return Err(format!("Can't take the lock of {name}: {e}")),
     };
 
-    policy::ensure(&profile.policy_dir()).map_err(|e| format!("写不了关闭自更新的配置：{e}"))?;
+    policy::ensure(&profile.policy_dir())
+        .map_err(|e| format!("Can't write the policy that blocks auto-update: {e}"))?;
     let had_data = has_entries(&profile.data_dir());
     tools::private_dir(&profile.data_dir())
-        .map_err(|e| format!("建不了 {}：{e}", profile.data_dir().display()))?;
+        .map_err(|e| format!("Can't create {}: {e}", profile.data_dir().display()))?;
     let copy_note = prepare_copy(&places, &profile);
     let wrapper = wrapper::create(&places, &profile)?;
     let look = settle_look(&places, &profile);
@@ -122,14 +127,20 @@ fn prepare_copy(places: &Places, profile: &Profile) -> Option<String> {
                 &tools::verify_signature,
             ) {
                 // 记不下来不算失败：只是事后检查少一个依据，下次启动会补记。
-                Ok(version) => audit::record_clone(profile, &version)
-                    .err()
-                    .map(|e| format!("副本克隆好了，但记不下它的版本：{e}")),
-                Err(e) => Some(format!("这次没有克隆成（{e}），启动时会再试")),
+                Ok(version) => audit::record_clone(profile, &version).err().map(|e| {
+                    format!("The copy was cloned, but its version could not be recorded: {e}")
+                }),
+                Err(e) => Some(format!(
+                    "Cloning failed this time ({e}); it will be tried again at launch"
+                )),
             }
         }
-        Decision::Activate(pid) => Some(format!("它正在运行（pid {pid}），副本没有动")),
-        Decision::Refuse(why) => Some(format!("{why}；等原版可用后，启动时会克隆")),
+        Decision::Activate(pid) => Some(format!(
+            "It is running (pid {pid}); the copy was left alone"
+        )),
+        Decision::Refuse(why) => Some(format!(
+            "{why}; the copy will be cloned at launch once the original is usable"
+        )),
     }
 }
 
@@ -155,36 +166,43 @@ pub fn delete(places: &Places, name: &str, with_data: bool) -> Result<Deleted, S
         .into_iter()
         .any(|path| tools::exists(path))
     {
-        return Err(format!("没有叫 {name} 的 profile"));
+        return Err(format!("There is no profile named {name}"));
     }
 
     let lock = if tools::exists(&dir) {
         match tools::try_lock(&profile.lock_path()) {
             Ok(Some(lock)) => Some(lock),
-            Ok(None) => return Err(format!("{name} 正在启动或运行，先退出它再删")),
-            Err(e) => return Err(format!("拿不了 {name} 的锁：{e}")),
+            Ok(None) => {
+                return Err(format!(
+                    "{name} is starting or running; quit it first, then delete it"
+                ));
+            }
+            Err(e) => return Err(format!("Can't take the lock of {name}: {e}")),
         }
     } else {
         None
     };
     if let Some(pid) = procs::running_with_data_dir(&profile.data_dir()) {
-        return Err(format!("{name} 正在运行（pid {pid}），先退出它再删"));
+        return Err(format!(
+            "{name} is running (pid {pid}); quit it first, then delete it"
+        ));
     }
     if let Some(pid) = procs::running_from(&copy) {
         return Err(format!(
-            "还有进程（pid {pid}）从 {name} 的副本运行，先结束它再删"
+            "A process (pid {pid}) is still running from the copy of {name}; end it first, then delete"
         ));
     }
 
-    wrapper::remove(places, &profile).map_err(|e| format!("删不掉 {}：{e}", wrapper.display()))?;
-    copy::remove(&copy).map_err(|e| format!("删不掉 {}：{e}", copy.display()))?;
+    wrapper::remove(places, &profile)
+        .map_err(|e| format!("Can't delete {}: {e}", wrapper.display()))?;
+    copy::remove(&copy).map_err(|e| format!("Can't delete {}: {e}", copy.display()))?;
     // 副本没了，“它是我们克隆的哪个版本”的记录也跟着作废。
-    audit::forget_clone(&profile).map_err(|e| format!("删不掉克隆记录：{e}"))?;
+    audit::forget_clone(&profile).map_err(|e| format!("Can't delete the clone record: {e}"))?;
     // 界面进程用的那份程序是每次启动时现复制的，留着没有用。本来就没有不算错。
     let ui_program = attend::ui_program_path(places, &profile);
     match std::fs::remove_file(&ui_program) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("删不掉 {}：{e}", ui_program.display()));
+            return Err(format!("Can't delete {}: {e}", ui_program.display()));
         }
         _ => {}
     }
@@ -195,11 +213,11 @@ pub fn delete(places: &Places, name: &str, with_data: bool) -> Result<Deleted, S
         });
     }
     drop(lock);
-    tools::remove_tree(&dir).map_err(|e| format!("删不掉 {}：{e}", dir.display()))?;
+    tools::remove_tree(&dir).map_err(|e| format!("Can't delete {}: {e}", dir.display()))?;
     let log = Log::for_profile(places, name);
     match std::fs::remove_file(log.path()) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("删不掉 {}：{e}", log.path().display()))
+            Err(format!("Can't delete {}: {e}", log.path().display()))
         }
         _ => Ok(Deleted { data_kept: None }),
     }

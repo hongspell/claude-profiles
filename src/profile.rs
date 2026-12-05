@@ -42,7 +42,7 @@ impl Places {
         let home = env_path("HOME")?;
         let under_home = |rest: &str| match &home {
             Some(home) => Ok(home.join(rest)),
-            None => Err("没有 HOME 环境变量，定不了存放位置".to_owned()),
+            None => Err("HOME is not set, so there is nowhere to keep things".to_owned()),
         };
         let root = match env_path(ENV_ROOT)? {
             Some(root) => root,
@@ -92,7 +92,7 @@ pub fn env_path(key: &str) -> Result<Option<PathBuf>, String> {
                 Ok(Some(path))
             } else {
                 Err(format!(
-                    "环境变量 {key} 必须是绝对路径，现在是 {}",
+                    "The environment variable {key} must be an absolute path, but it is {}",
                     path.display()
                 ))
             }
@@ -115,11 +115,14 @@ pub enum NameError {
 impl fmt::Display for NameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Empty => write!(f, "名字不能为空"),
-            Self::TooLong => write!(f, "名字不能超过 {MAX_NAME_CHARS} 个字符"),
-            Self::BadChar(c) => write!(f, "名字里不能有 {c:?}"),
-            Self::BadEdge => write!(f, "名字不能以点或空白开头，也不能以空白结尾"),
-            Self::Reserved => write!(f, "不能叫 Claude，会和原版分不清"),
+            Self::Empty => write!(f, "it is empty"),
+            Self::TooLong => write!(f, "it is longer than {MAX_NAME_CHARS} characters"),
+            Self::BadChar(c) => write!(f, "it can't contain {c:?}"),
+            Self::BadEdge => write!(
+                f,
+                "it can't start with a dot or whitespace, or end with whitespace"
+            ),
+            Self::Reserved => write!(f, "Claude is the name of the original"),
         }
     }
 }

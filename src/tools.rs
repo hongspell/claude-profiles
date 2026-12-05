@@ -23,10 +23,10 @@ fn run(program: &str, configure: impl FnOnce(&mut Command)) -> Result<(), String
         .stderr(Stdio::piped())
         .output();
     match output {
-        Err(e) => Err(format!("运行不了 {program}：{e}")),
+        Err(e) => Err(format!("Can't run {program}: {e}")),
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => Err(format!(
-            "{program} 失败（{}）：{}",
+            "{program} failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )),
@@ -145,12 +145,13 @@ pub const UI_PROGRAM: &str = "claude-profiles-ui";
 
 /// 旁边的界面程序。没有的话说清楚去哪找过。
 pub fn ui_program() -> Result<PathBuf, String> {
-    let me = std::env::current_exe().map_err(|e| format!("取不到自己的路径：{e}"))?;
+    let me =
+        std::env::current_exe().map_err(|e| format!("Can't find this program's own path: {e}"))?;
     let program = me.with_file_name(UI_PROGRAM);
     if program.is_file() {
         Ok(program)
     } else {
-        Err(format!("找不到界面程序 {}", program.display()))
+        Err(format!("Can't find the UI program {}", program.display()))
     }
 }
 

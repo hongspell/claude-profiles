@@ -30,11 +30,14 @@ pub enum CloneError {
 impl fmt::Display for CloneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::OriginalUnavailable(state) => write!(f, "原版{state}"),
-            Self::CopyInUse(pid) => write!(f, "有进程（pid {pid}）正从这个副本运行"),
-            Self::Incomplete(state) => write!(f, "克隆出来的包不对（{state}）"),
-            Self::FailedCheck(why) => write!(f, "克隆出来的包没通过检查：{why}"),
-            Self::OriginalChanged => write!(f, "克隆期间原版变了，可能正在安装更新"),
+            Self::OriginalUnavailable(state) => write!(f, "the original is {state}"),
+            Self::CopyInUse(pid) => write!(f, "a process (pid {pid}) is running from this copy"),
+            Self::Incomplete(state) => write!(f, "the cloned bundle is not right ({state})"),
+            Self::FailedCheck(why) => write!(f, "the cloned bundle failed its check: {why}"),
+            Self::OriginalChanged => write!(
+                f,
+                "the original changed during cloning; an update may be installing"
+            ),
             Self::Tool(why) => write!(f, "{why}"),
             Self::Io(e) => write!(f, "{e}"),
         }

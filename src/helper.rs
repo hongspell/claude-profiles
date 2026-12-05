@@ -228,7 +228,7 @@ struct Helper<'a> {
 /// 后台助手的全过程。平时一直跑到被结束为止。
 pub fn run(places: &Places, settings: &Settings) -> Ended {
     if let Err(e) = tools::private_dir(&places.root) {
-        return Ended::Failed(format!("建不了 {}：{e}", places.root.display()));
+        return Ended::Failed(format!("Can't create {}: {e}", places.root.display()));
     }
     // 根目录现在一定在了，换成真实路径：系统报上来的进程路径、包装应用里记的根目录都是真实路径。
     let places = &places.resettled();
@@ -236,21 +236,21 @@ pub fn run(places: &Places, settings: &Settings) -> Ended {
     let _lock = match take_lock(places) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            log.line("已经有一个后台助手在跑，这一个退出");
+            log.line("A background helper is already running; this one is exiting");
             return Ended::AlreadyRunning;
         }
-        Err(e) => return Ended::Failed(format!("拿不了后台助手的锁：{e}")),
+        Err(e) => return Ended::Failed(format!("Can't take the background helper's lock: {e}")),
     };
     let me = match std::env::current_exe() {
         Ok(me) => me,
-        Err(e) => return Ended::Failed(format!("取不到自己的路径：{e}")),
+        Err(e) => return Ended::Failed(format!("Can't find this program's own path: {e}")),
     };
     let watch = match ffi::ProcWatch::new(LAUNCHD) {
         Ok(watch) => watch,
-        Err(e) => return Ended::Failed(format!("盯不了 launchd 的 fork：{e}")),
+        Err(e) => return Ended::Failed(format!("Can't watch launchd's forks: {e}")),
     };
     log.line(format_args!(
-        "后台助手开始：盯着 {} 里的副本",
+        "Background helper started: watching the copies in {}",
         copies_dir(places).display()
     ));
     match (
@@ -258,15 +258,15 @@ pub fn run(places: &Places, settings: &Settings) -> Ended {
         audit::installer_state(&settings.sources),
     ) {
         (Some(path), Some(state)) => log.line(format_args!(
-            "安装器状态文件 {}：目标是 {}",
+            "Installer state file {}: targets {}",
             path.display(),
             state.target.display()
         )),
         (Some(path), None) => log.line(format_args!(
-            "安装器状态文件 {}：现在没有，或者读不懂",
+            "Installer state file {}: missing or unreadable right now",
             path.display()
         )),
-        (None, _) => log.line("不知道安装器状态文件在哪（没有 HOME）"),
+        (None, _) => log.line("Installer state file location unknown (HOME is not set)"),
     }
 
     let mut helper = Helper {
@@ -297,7 +297,9 @@ pub fn run(places: &Places, settings: &Settings) -> Ended {
         if let Some(lifetime) = settings.lifetime
             && begun.elapsed() >= lifetime
         {
-            helper.log.line("到了设定的寿命，后台助手退出");
+            helper
+                .log
+                .line("Reached its set lifetime; the background helper is exiting");
             return Ended::LifetimeOver;
         }
         if last_audit.elapsed() >= settings.audit_every {
@@ -328,8 +330,10 @@ pub fn run(places: &Places, settings: &Settings) -> Ended {
             }
             Ok(None) => {}
             Err(e) => {
-                helper.log.line(format_args!("等进程事件出错：{e}"));
-                return Ended::Failed(format!("等进程事件出错：{e}"));
+                helper
+                    .log
+                    .line(format_args!("Waiting for process events failed: {e}"));
+                return Ended::Failed(format!("Waiting for process events failed: {e}"));
             }
         }
     }
@@ -390,7 +394,7 @@ impl Helper<'_> {
             Seen::Proper { name } => {
                 if self.noted.insert((pid, first.started)) {
                     self.log.line(format_args!(
-                        "pid {pid}：{name} 的副本带着数据目录参数启动，不管（进程建立后 {} ms 看到）",
+                        "pid {pid}: the copy of {name} started with its data folder argument; leaving it alone (seen {} ms after the process was created)",
                         millis(age_of(pid))
                     ));
                 }
@@ -401,7 +405,7 @@ impl Helper<'_> {
                 let second = Reading::take(pid).filter(|second| second.same_image_as(&first));
                 let Some(second) = second else {
                     self.log.line(format_args!(
-                        "pid {pid}：两次看到的不一样（正在换可执行文件，或者已经退出），这次不动它"
+                        "pid {pid}: two looks at it disagree (it is switching executables, or already gone); leaving it alone this time"
                     ));
                     return;
                 };
@@ -412,7 +416,7 @@ impl Helper<'_> {
                             let parent = ffi::pid_parent_and_group(pid)
                                 .map_or_else(|| "?".to_owned(), |(parent, _)| parent.to_string());
                             self.log.line(format_args!(
-                                "pid {pid}：用的是 {name} 的副本的主程序、没带参数，但它不是系统启动的（父进程 {parent}），不管"
+                                "pid {pid}: it runs the main program of {name}'s copy without the argument, but the system did not start it (parent {parent}); leaving it alone"
                             ));
                         }
                     }
@@ -432,13 +436,13 @@ impl Helper<'_> {
         let age = age_of(pid);
         let fresh = age.is_some_and(|age| age < FRESH);
         self.log.line(format_args!(
-            "拦下 pid {pid}：{name} 的副本没带 --user-data-dir 就启动了（进程建立后 {} ms，看到它之后 {} ms），{}",
+            "Intercepted pid {pid}: the copy of {name} started without --user-data-dir ({} ms after the process was created, {} ms after we saw it); {}",
             millis(age),
             seen_at.elapsed().as_millis(),
             if fresh {
-                "强行结束"
+                "killing it"
             } else {
-                "请它退出"
+                "asking it to quit"
             }
         ));
         let gone = if fresh {
@@ -448,11 +452,11 @@ impl Helper<'_> {
         };
         if !gone {
             self.log
-                .line(format_args!("pid {pid} 结束不了，不重开 {name}"));
+                .line(format_args!("Can't end pid {pid}; not reopening {name}"));
             return;
         }
         self.log.line(format_args!(
-            "pid {pid} 已经没了：从进程建立算起 {} ms，从我们看到它算起 {} ms",
+            "pid {pid} is gone: {} ms after the process was created, {} ms after we saw it",
             started.map_or_else(
                 || "?".to_owned(),
                 |started| (procs::now_micros().saturating_sub(started) / 1000).to_string()
@@ -460,38 +464,39 @@ impl Helper<'_> {
             seen_at.elapsed().as_millis()
         ));
         if manage::existing(self.places, name).is_err() {
-            self.log
-                .line(format_args!("没有叫 {name} 的 profile（只有副本），不重开"));
+            self.log.line(format_args!(
+                "There is no profile named {name} (only a copy); not reopening"
+            ));
             return;
         }
         if !self.brake.allow(name, Instant::now()) {
             let text = format!(
-                "{name} 的副本在 {} 秒内第 {} 次以上不带参数启动，这次只结束、不再重开",
+                "Within {} seconds the copy of {name} started without its arguments {} or more times; this time it is only ended, not reopened",
                 REOPEN_WINDOW.as_secs(),
                 MAX_REOPENS + 1
             );
             self.log.line(&text);
-            Log::alerts(self.places).line(format_args!("{name}：{text}"));
+            Log::alerts(self.places).line(format_args!("{name}: {text}"));
             return;
         }
         match guard::spawn(&self.me, self.places, name, Stdio::null()) {
             Ok(child) => {
                 self.log.line(format_args!(
-                    "已另起监护进程（pid {}）按平常的流程重开 {name}",
+                    "Started a guard (pid {}) to reopen {name} the usual way",
                     child.id()
                 ));
                 self.guards.push(child);
             }
-            Err(e) => self
-                .log
-                .line(format_args!("起不了监护进程，{name} 没有重开：{e}")),
+            Err(e) => self.log.line(format_args!(
+                "Can't start a guard; {name} was not reopened: {e}"
+            )),
         }
     }
 
     fn kill_outright(&self, pid: i32) -> bool {
         if let Err(e) = ffi::kill_now(pid) {
             self.log
-                .line(format_args!("给 pid {pid} 发 SIGKILL 失败：{e}"));
+                .line(format_args!("Sending SIGKILL to pid {pid} failed: {e}"));
         }
         match ffi::wait_for_exit(pid, Some(KILL_WAIT.as_millis() as u64)) {
             Ok(gone) => gone,
@@ -522,7 +527,7 @@ impl Helper<'_> {
                 .collect();
             if !fresh.is_empty() {
                 for finding in &fresh {
-                    self.log.line(format_args!("告警（{name}）：{finding}"));
+                    self.log.line(format_args!("Alert ({name}): {finding}"));
                 }
                 let log = Log::for_profile(self.places, &name);
                 audit::announce(self.places, &name, &fresh, &log);

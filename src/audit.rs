@@ -99,20 +99,20 @@ impl fmt::Display for Finding {
         match self {
             Self::InstallerTargetsCopy => write!(
                 f,
-                "关闭自更新失效：Claude 的安装器被叫来更新这个副本（安装器状态文件的目标是它，写在我们克隆之后）"
+                "Auto-update is no longer blocked: Claude's installer was asked to update this copy (its state file targets the copy and was written after the copy was cloned)"
             ),
             Self::CopyChanged { cloned, now } if now > cloned => write!(
                 f,
-                "关闭自更新失效：副本自己变新了（我们克隆的是 {cloned}，现在是 {now}）"
+                "Auto-update is no longer blocked: the copy updated itself (cloned {cloned}, now {now})"
             ),
             Self::CopyChanged { cloned, now } => {
-                write!(f, "副本被换过：我们克隆的是 {cloned}，现在是 {now}")
+                write!(f, "The copy was replaced (cloned {cloned}, now {now})")
             }
             Self::UpdateAttempted(marker) => {
                 let side = |version: &Option<String>| version.as_deref().unwrap_or("?").to_owned();
                 write!(
                     f,
-                    "关闭自更新失效：数据目录里有 Claude 准备安装更新时留下的标记（{} → {}）",
+                    "Auto-update is no longer blocked: Claude left a pending-update marker in the data folder ({} → {})",
                     side(&marker.from),
                     side(&marker.to)
                 )
@@ -231,8 +231,8 @@ pub fn new_at_exit(before: &[Finding], after: Vec<Finding>) -> Vec<Finding> {
 pub fn announce(places: &Places, name: &str, findings: &[Finding], log: &Log) {
     let alerts = Log::alerts(places);
     for finding in findings {
-        log.line(format_args!("告警：{finding}"));
-        alerts.line(format_args!("{name}：{finding}"));
+        log.line(format_args!("Alert: {finding}"));
+        alerts.line(format_args!("{name}: {finding}"));
     }
 }
 
@@ -574,7 +574,11 @@ mod tests {
                 now: v("3.0.0"),
             }]
         );
-        assert!(found[0].to_string().contains("自己变新了"), "{}", found[0]);
+        assert!(
+            found[0].to_string().contains("updated itself"),
+            "{}",
+            found[0]
+        );
 
         let older = Facts {
             copy: Bundle::Present(v("1.0.0")),
@@ -582,7 +586,11 @@ mod tests {
         };
         let found = examine(&older);
         assert_eq!(found.len(), 1);
-        assert!(found[0].to_string().contains("被换过"), "{}", found[0]);
+        assert!(
+            found[0].to_string().contains("was replaced"),
+            "{}",
+            found[0]
+        );
     }
 
     #[test]
@@ -853,8 +861,14 @@ mod tests {
         let log = Log::for_profile(&places, "x");
         announce(&places, "x", &[Finding::InstallerTargetsCopy], &log);
         let own = std::fs::read_to_string(log.path()).expect("读日志");
-        assert!(own.contains("告警：关闭自更新失效"), "{own}");
+        assert!(
+            own.contains("Alert: Auto-update is no longer blocked"),
+            "{own}"
+        );
         let alerts = std::fs::read_to_string(Log::alerts(&places).path()).expect("读告警记录");
-        assert!(alerts.contains("x：关闭自更新失效"), "{alerts}");
+        assert!(
+            alerts.contains("x: Auto-update is no longer blocked"),
+            "{alerts}"
+        );
     }
 }

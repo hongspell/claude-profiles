@@ -83,8 +83,10 @@ impl Ran {
     /// 系统还当它在启动，`open` 立即成功；之后 `open` 等 2 秒，报 -1712（消息超时）。
     /// 两种结果都说明监护进程只做了激活、没有再起一个。真 Claude 会应答。
     fn only_activated(&self) -> bool {
-        (self.ok && self.out.contains("已在运行"))
-            || (!self.ok && self.err.contains("切不到前台") && self.err.contains("-1712"))
+        (self.ok && self.out.contains("Already running"))
+            || (!self.ok
+                && self.err.contains("switching to it failed")
+                && self.err.contains("-1712"))
     }
 }
 
@@ -222,7 +224,12 @@ impl World {
 
     /// 起一个后台助手，等它开始盯着才返回。它最多活 40 秒：测试中断了也不会留下它。
     fn start_helper(&self, env: &[(&str, &str)]) -> HelperProc {
-        let started = |world: &Self| world.helper_log().matches("后台助手开始").count();
+        let started = |world: &Self| {
+            world
+                .helper_log()
+                .matches("Background helper started")
+                .count()
+        };
         let before = started(self);
         let child = self
             .command(&["helper", "run"], &[("CLAUDE_PROFILES_HELPER_SECS", "40")])
@@ -242,7 +249,7 @@ impl World {
     /// 这个 profile 现在只有一个假 Claude 在跑，带着它自己的数据目录，并且监护进程已经确认过。
     fn runs_properly(&self, name: &str) -> Option<Main> {
         let mains = self.mains();
-        let confirmed = self.log(name).contains("数据目录生效");
+        let confirmed = self.log(name).contains("data folder confirmed");
         match mains.as_slice() {
             [only] if confirmed && Path::new(&only.data_dir) == self.data_dir(name) => {
                 Some(only.clone())
@@ -350,7 +357,7 @@ impl World {
         while let (Some(head), Some(path)) = (lines.next(), lines.next()) {
             let (pid, data_dir) = head
                 .strip_prefix("pid ")
-                .and_then(|rest| rest.split_once("  数据目录 "))
+                .and_then(|rest| rest.split_once("  data folder "))
                 .unwrap_or_else(|| panic!("看不懂 probe claudes 的输出：{head:?}"));
             let path = PathBuf::from(path.trim());
             if path.starts_with(&self.dir) {
@@ -380,7 +387,7 @@ impl World {
         let guard: i32 = log
             .lines()
             .rev()
-            .find(|line| line.contains("已启动"))
+            .find(|line| line.contains("Started"))
             .and_then(|line| line.split_once('[')?.1.split_once(']')?.0.parse().ok())
             .unwrap_or_else(|| panic!("日志里找不到监护进程的 pid：{log}"));
         run("/bin/kill", &["-9".as_ref(), guard.to_string().as_ref()]);
@@ -389,7 +396,7 @@ impl World {
 
     /// 结束一个假 Claude，并等看着它的监护进程收工（放开锁）。
     fn quit(&self, name: &str, pid: i32) {
-        let ended = |world: &Self| world.log(name).matches("监护结束").count();
+        let ended = |world: &Self| world.log(name).matches("guard finished").count();
         let before = ended(self);
         self.kill(pid);
         wait_until("监护进程收工", Duration::from_secs(5), || {
@@ -571,7 +578,7 @@ fn a_profile_is_created_launched_guarded_and_deleted() {
     let name = "测试1";
 
     let created = world.must(&["profile", "create", name]);
-    assert!(created.out.contains("已建好"), "{created:?}");
+    assert!(created.out.contains("Created"), "{created:?}");
     assert!(world.copy(name).join("Contents/MacOS/Claude").is_file());
     assert!(
         world
@@ -584,7 +591,7 @@ fn a_profile_is_created_launched_guarded_and_deleted() {
     world.assert_nothing_running();
 
     let first = world.must(&["launch", name]);
-    assert!(first.out.contains("已启动"), "{first:?}");
+    assert!(first.out.contains("Started"), "{first:?}");
     let mains = world.mains();
     assert_eq!(mains.len(), 1, "{mains:?}");
     // 它从这个 profile 的副本运行，命令行带的正是这个 profile 的数据目录，文件也确实开在里面。
@@ -604,7 +611,10 @@ fn a_profile_is_created_launched_guarded_and_deleted() {
         ["profile", "create", name].as_slice(),
     ] {
         let refused = world.cli(args);
-        assert!(!refused.ok && refused.err.contains("正在"), "{refused:?}");
+        assert!(
+            !refused.ok && refused.err.contains("quit it first"),
+            "{refused:?}"
+        );
     }
     assert!(world.data_dir(name).join("fake-claude.open").is_file());
 
@@ -614,16 +624,19 @@ fn a_profile_is_created_launched_guarded_and_deleted() {
 
     // 删 profile 默认留着数据；之后启动不了；同名再建接回数据。
     let deleted = world.must(&["profile", "delete", name]);
-    assert!(deleted.out.contains("数据还留着"), "{deleted:?}");
+    assert!(deleted.out.contains("The data is kept"), "{deleted:?}");
     assert!(!world.wrapper(name).exists() && !world.copy(name).exists());
     let gone = world.cli(&["launch", name]);
-    assert!(!gone.ok && gone.err.contains("没有叫"), "{gone:?}");
+    assert!(
+        !gone.ok && gone.err.contains("There is no profile named"),
+        "{gone:?}"
+    );
     world.assert_nothing_running();
     let again = world.must(&["profile", "create", name]);
-    assert!(again.out.contains("接着用"), "{again:?}");
+    assert!(again.out.contains("existing data kept"), "{again:?}");
 
     let purged = world.must(&["profile", "delete", name, "--with-data"]);
-    assert!(purged.out.contains("也已删除"), "{purged:?}");
+    assert!(purged.out.contains("deleted too"), "{purged:?}");
     assert!(!world.root().join("profiles").join(name).exists());
 }
 
@@ -645,7 +658,7 @@ fn launches_at_the_same_moment_start_one_claude() {
     });
     let started = results
         .iter()
-        .filter(|ran| ran.ok && ran.out.contains("已启动"))
+        .filter(|ran| ran.ok && ran.out.contains("Started"))
         .count();
     let activated = results.iter().filter(|ran| ran.only_activated()).count();
     assert_eq!((started, activated), (1, 3), "{results:?}");
@@ -667,8 +680,11 @@ fn a_claude_that_ignores_the_flag_is_stopped() {
 
     let ran = world.cli(&["launch", name]);
     assert!(!ran.ok, "{ran:?}");
-    assert!(ran.err.contains("不再接受 --user-data-dir"), "{ran:?}");
-    assert!(ran.err.contains("已结束它"), "{ran:?}");
+    assert!(
+        ran.err.contains("no longer accepts --user-data-dir"),
+        "{ran:?}"
+    );
+    assert!(ran.err.contains("ended it"), "{ran:?}");
     world.assert_nothing_running();
     assert!(!world.data_dir(name).join("fake-claude.open").exists());
     // 失败之后锁已经放开，可以马上删。
@@ -690,7 +706,7 @@ fn a_claude_that_never_opens_its_data_dir_is_stopped() {
     let begun = Instant::now();
     let ran = world.cli_with(&["launch", name], &[("CLAUDE_PROFILES_CONFIRM_SECS", "2")]);
     assert!(!ran.ok, "{ran:?}");
-    assert!(ran.err.contains("2 秒内没有看到"), "{ran:?}");
+    assert!(ran.err.contains("within 2 seconds of starting"), "{ran:?}");
     assert!(begun.elapsed() >= Duration::from_secs(2));
     world.assert_nothing_running();
 }
@@ -707,7 +723,7 @@ fn the_copy_follows_the_original_only_between_runs() {
     world.install_original("2.0.0", &[]);
     let ran = world.must(&["launch", name]);
     assert!(
-        ran.out.contains("已启动") && ran.out.contains("版本 2.0.0"),
+        ran.out.contains("Started") && ran.out.contains("version 2.0.0"),
         "{ran:?}"
     );
     let running = world.mains();
@@ -723,7 +739,7 @@ fn the_copy_follows_the_original_only_between_runs() {
     // 退出重开才换。
     world.quit(name, running[0].pid);
     let ran = world.must(&["launch", name]);
-    assert!(ran.out.contains("版本 3.0.0"), "{ran:?}");
+    assert!(ran.out.contains("version 3.0.0"), "{ran:?}");
     let running = world.mains();
     assert_eq!(running.len(), 1, "{running:?}");
 
@@ -731,7 +747,7 @@ fn the_copy_follows_the_original_only_between_runs() {
     world.quit(name, running[0].pid);
     world.install_original("2.5.0", &[]);
     let ran = world.must(&["launch", name]);
-    assert!(ran.out.contains("版本 3.0.0"), "{ran:?}");
+    assert!(ran.out.contains("version 3.0.0"), "{ran:?}");
     let running = world.mains();
     assert_eq!(running.len(), 1, "{running:?}");
 
@@ -739,7 +755,7 @@ fn the_copy_follows_the_original_only_between_runs() {
     world.quit(name, running[0].pid);
     std::fs::remove_dir_all(world.original()).expect("拿掉原版");
     let ran = world.must(&["launch", name]);
-    assert!(ran.out.contains("版本 3.0.0"), "{ran:?}");
+    assert!(ran.out.contains("version 3.0.0"), "{ran:?}");
 }
 
 #[test]
@@ -752,27 +768,32 @@ fn a_broken_copy_is_repaired_at_launch() {
 
     let ran = world.must(&["launch", name]);
     assert!(
-        ran.out.contains("已启动") && ran.out.contains("版本 1.0.0"),
+        ran.out.contains("Started") && ran.out.contains("version 1.0.0"),
         "{ran:?}"
     );
     assert_eq!(world.mains().len(), 1);
-    assert!(world.log(name).contains("已从原版克隆副本"));
+    assert!(
+        world
+            .log(name)
+            .contains("Cloned the copy from the original")
+    );
 }
 
 /// 用模拟的原版和副本把启动决策的每个分支都走到：`plan` 说打算怎么办，`launch` 就真的这么办。
 #[test]
 #[ignore = "会经 LaunchServices 真的启动进程，用 --ignored 跑"]
 fn each_launch_decision_is_reached_with_simulated_bundles() {
-    const USE: &str = "用现有副本启动";
-    const CLONE: &str = "先从原版重新克隆副本，再启动";
-    const REFUSE: &str = "不启动：副本不能用，原版也不能用来克隆";
+    const USE: &str = "Starting with the existing copy";
+    const CLONE: &str = "Cloning the copy again from the original, then starting";
+    const REFUSE: &str =
+        "Not starting: The copy is unusable, and the original can't be used to clone a new one";
     let world = World::new("branches");
     let name = "x";
     world.must(&["profile", "create", name]);
     let copy = world.copy(name);
     let decided = || {
         let plan = world.must(&["plan", name]).out;
-        plan.rsplit_once("决定\n")
+        plan.rsplit_once("Decision\n")
             .map(|(_, decision)| decision.trim().to_owned())
             .unwrap_or_else(|| panic!("看不懂 plan 的输出：{plan}"))
     };
@@ -785,15 +806,22 @@ fn each_launch_decision_is_reached_with_simulated_bundles() {
     assert_eq!(decided(), CLONE);
     let ran = world.must(&["launch", name]);
     assert!(
-        ran.out.contains("已启动") && ran.out.contains("版本 1.0.0"),
+        ran.out.contains("Started") && ran.out.contains("version 1.0.0"),
         "{ran:?}"
     );
-    assert!(world.log(name).contains("已从原版克隆副本"));
+    assert!(
+        world
+            .log(name)
+            .contains("Cloned the copy from the original")
+    );
 
     // 已在运行：只激活。这时候原版变没变都不看。
     let running = world.mains();
     assert_eq!(running.len(), 1, "{running:?}");
-    let activate = format!("已在运行（pid {}），只切到前台", running[0].pid);
+    let activate = format!(
+        "Already running (pid {}); only bringing it to the front",
+        running[0].pid
+    );
     assert_eq!(decided(), activate);
     world.install_original("2.0.0", &[]);
     assert_eq!(decided(), activate);
@@ -815,7 +843,10 @@ fn each_launch_decision_is_reached_with_simulated_bundles() {
     assert_eq!(decided(), REFUSE);
     let ran = world.cli(&["launch", name]);
     assert!(
-        !ran.ok && ran.err.contains("副本不能用，原版也不能用来克隆"),
+        !ran.ok
+            && ran.err.contains(
+                "The copy is unusable, and the original can't be used to clone a new one"
+            ),
         "{ran:?}"
     );
     world.assert_nothing_running();
@@ -823,7 +854,10 @@ fn each_launch_decision_is_reached_with_simulated_bundles() {
     std::fs::remove_dir_all(&copy).expect("拿掉副本");
     assert_eq!(decided(), REFUSE);
     let ran = world.cli(&["launch", name]);
-    assert!(!ran.ok && ran.err.contains("不能用来克隆"), "{ran:?}");
+    assert!(
+        !ran.ok && ran.err.contains("can't be used to clone"),
+        "{ran:?}"
+    );
     world.assert_nothing_running();
     assert!(!copy.exists(), "不该留下半个副本");
 
@@ -831,7 +865,7 @@ fn each_launch_decision_is_reached_with_simulated_bundles() {
     world.install_original("2.0.0", &[]);
     assert_eq!(decided(), CLONE);
     let ran = world.must(&["launch", name]);
-    assert!(ran.out.contains("版本 2.0.0"), "{ran:?}");
+    assert!(ran.out.contains("version 2.0.0"), "{ran:?}");
     assert_eq!(world.mains().len(), 1);
 }
 
@@ -866,11 +900,11 @@ fn a_reclone_that_fails_keeps_the_old_copy_or_refuses() {
 
     half_installed("2.0.0");
     let ran = world.must(&["launch", name]);
-    assert!(ran.out.contains("版本 1.0.0"), "{ran:?}");
+    assert!(ran.out.contains("version 1.0.0"), "{ran:?}");
     let log = world.log(name);
     assert!(
-        log.contains("重新克隆没有成功（克隆出来的包没通过检查")
-            && log.contains("这次仍用现有副本（版本 1.0.0）"),
+        log.contains("Cloning again failed (the cloned bundle failed its check")
+            && log.contains("using the existing copy this time (version 1.0.0)"),
         "{log}"
     );
     assert_eq!(version_of(&copy), "1.0.0");
@@ -882,7 +916,7 @@ fn a_reclone_that_fails_keeps_the_old_copy_or_refuses() {
     // 原版装好了：下次启动换上。
     world.install_original("2.0.0", &[]);
     let ran = world.must(&["launch", name]);
-    assert!(ran.out.contains("版本 2.0.0"), "{ran:?}");
+    assert!(ran.out.contains("version 2.0.0"), "{ran:?}");
     let running = world.mains();
     assert_eq!(running.len(), 1, "{running:?}");
     world.quit(name, running[0].pid);
@@ -892,7 +926,10 @@ fn a_reclone_that_fails_keeps_the_old_copy_or_refuses() {
     half_installed("3.0.0");
     let ran = world.cli(&["launch", name]);
     assert!(
-        !ran.ok && ran.err.contains("克隆副本失败，也没有能用的旧副本"),
+        !ran.ok
+            && ran
+                .err
+                .contains("Cloning the copy failed, and there is no usable older copy"),
         "{ran:?}"
     );
     world.assert_nothing_running();
@@ -929,26 +966,30 @@ fn the_wrapper_app_launches_its_profile() {
     wait_until(
         "监护进程确认数据目录",
         Duration::from_secs(10),
-        || world.log(name).contains("数据目录生效"),
+        || world.log(name).contains("data folder confirmed"),
     );
     let mains = world.mains();
     assert_eq!(Path::new(&mains[0].data_dir), world.data_dir(name));
     assert!(mains[0].path.starts_with(world.copy(name)), "{mains:?}");
 
     // 第一次成了：包装应用没有弹任何东西。
-    assert!(!world.log(name).contains("弹出提示"), "{}", world.log(name));
+    assert!(
+        !world.log(name).contains("showing an alert"),
+        "{}",
+        world.log(name)
+    );
 
     // 再点一次：只激活。
     open_wrapper();
     wait_until("第二次点击被处理", Duration::from_secs(10), || {
         let log = world.log(name);
-        log.contains("已切到前台") || log.contains("切不到前台")
+        log.contains("brought to the front") || log.contains("switching to it failed")
     });
     assert_eq!(world.mains(), mains);
     // 假 Claude 不应答“切到前台”，那时包装应用会弹提示框：等它自己关掉，不留窗口和进程。
-    if world.log(name).contains("切不到前台") {
+    if world.log(name).contains("switching to it failed") {
         wait_until("提示框自己关掉", Duration::from_secs(10), || {
-            world.log(name).contains("提示框关掉了")
+            world.log(name).contains("Alert closed")
         });
     }
 
@@ -970,7 +1011,7 @@ fn relaunching_right_after_quitting_starts_a_fresh_one() {
         // 不等它退干净，也不等上一个监护进程收工，马上再启动。
         world.kill(before[0].pid);
         let ran = world.must(&["launch", name]);
-        assert!(ran.out.contains("已启动"), "第 {round} 轮：{ran:?}");
+        assert!(ran.out.contains("Started"), "第 {round} 轮：{ran:?}");
         let after = world.mains();
         assert_eq!(after.len(), 1, "第 {round} 轮之后：{after:?}");
         assert_ne!(after[0].pid, before[0].pid, "第 {round} 轮应该是新起的进程");
@@ -995,12 +1036,21 @@ fn an_instance_left_without_a_guard_is_taken_over() {
     assert!(ran.only_activated(), "{ran:?}");
     assert_eq!(world.mains(), mains);
     // 接手之前照样验证过数据目录：日志里这句话启动时有一次，接手时又有一次。
-    assert_eq!(world.log(name).matches("：数据目录生效，用时").count(), 2);
+    assert_eq!(
+        world
+            .log(name)
+            .matches(": data folder confirmed in")
+            .count(),
+        2
+    );
     if ran.ok {
-        assert!(ran.out.contains("接过监护"), "{ran:?}");
+        assert!(ran.out.contains("now guarded"), "{ran:?}");
         // 新的监护进程拿着锁，并且会等到 Claude 退出。
         let refused = world.cli(&["profile", "delete", name]);
-        assert!(!refused.ok && refused.err.contains("正在"), "{refused:?}");
+        assert!(
+            !refused.ok && refused.err.contains("quit it first"),
+            "{refused:?}"
+        );
         world.quit(name, mains[0].pid);
     }
 }
@@ -1027,8 +1077,11 @@ fn an_instance_taken_over_is_verified_like_a_new_one() {
         )],
     );
     assert!(!ran.ok, "{ran:?}");
-    assert!(ran.err.contains("不再接受 --user-data-dir"), "{ran:?}");
-    assert!(ran.err.contains("已结束它"), "{ran:?}");
+    assert!(
+        ran.err.contains("no longer accepts --user-data-dir"),
+        "{ran:?}"
+    );
+    assert!(ran.err.contains("ended it"), "{ran:?}");
     world.assert_nothing_running();
 }
 
@@ -1052,11 +1105,15 @@ fn a_copy_started_without_the_flag_is_stopped_and_reopened_properly() {
     );
     let proper = proper.expect("刚等到的");
     let helper_log = world.helper_log();
-    assert_eq!(helper_log.matches("拦下 pid").count(), 1, "{helper_log}");
+    assert_eq!(
+        helper_log.matches("Intercepted pid").count(),
+        1,
+        "{helper_log}"
+    );
     // 刚启动就被认出来：直接强杀，不等它碰数据。
-    assert!(helper_log.contains("强行结束"), "{helper_log}");
-    assert!(helper_log.contains("已另起监护进程"), "{helper_log}");
-    assert!(world.log(name).contains("已启动"), "{}", world.log(name));
+    assert!(helper_log.contains("killing it"), "{helper_log}");
+    assert!(helper_log.contains("Started a guard"), "{helper_log}");
+    assert!(world.log(name).contains("Started"), "{}", world.log(name));
     // “默认数据目录”没有被碰过。
     assert!(!world.default_data().exists());
 
@@ -1064,11 +1121,15 @@ fn a_copy_started_without_the_flag_is_stopped_and_reopened_properly() {
     wait_until(
         "助手认出重开的那个",
         Duration::from_secs(5),
-        || world.helper_log().contains("带着数据目录参数启动，不管"),
+        || {
+            world
+                .helper_log()
+                .contains("started with its data folder argument; leaving it alone")
+        },
     );
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(world.mains(), std::slice::from_ref(&proper));
-    assert_eq!(world.helper_log().matches("拦下 pid").count(), 1);
+    assert_eq!(world.helper_log().matches("Intercepted pid").count(), 1);
 
     world.quit(name, proper.pid);
     world.assert_nothing_running();
@@ -1086,7 +1147,11 @@ fn a_proper_launch_and_a_claude_elsewhere_are_left_alone() {
     wait_until(
         "助手认出带参数的那个",
         Duration::from_secs(5),
-        || world.helper_log().contains("带着数据目录参数启动，不管"),
+        || {
+            world
+                .helper_log()
+                .contains("started with its data folder argument; leaving it alone")
+        },
     );
     // “原版”自己不带参数启动：那是用户在用原版，它不在我们的副本目录里，不归我们管。
     world.open_bare(&world.original());
@@ -1101,11 +1166,11 @@ fn a_proper_launch_and_a_claude_elsewhere_are_left_alone() {
     assert!(
         mains
             .iter()
-            .any(|main| main.data_dir == "(默认)" && main.path.starts_with(world.original())),
+            .any(|main| main.data_dir == "(default)" && main.path.starts_with(world.original())),
         "{mains:?}"
     );
     let helper_log = world.helper_log();
-    assert!(!helper_log.contains("拦下"), "{helper_log}");
+    assert!(!helper_log.contains("Intercepted"), "{helper_log}");
     // 事后检查也不把它们当问题。
     world.must(&["check"]);
 }
@@ -1121,7 +1186,9 @@ fn a_copy_that_keeps_starting_bare_is_always_stopped_but_not_reopened_forever() 
     // 监护进程每次启动阶段结束都会在日志里留一句：启动了、只激活了、或者切不过去。
     let settled = |world: &World| {
         let log = world.log(name);
-        count(&log, "已启动（") + count(&log, "已切到前台") + count(&log, "切不到前台")
+        count(&log, "Started (pid")
+            + count(&log, "brought to the front")
+            + count(&log, "switching to it failed")
     };
 
     let mut first = None;
@@ -1130,7 +1197,7 @@ fn a_copy_that_keeps_starting_bare_is_always_stopped_but_not_reopened_forever() 
         wait_until(
             &format!("第 {round} 个被拦下"),
             Duration::from_secs(10),
-            || count(&world.helper_log(), "拦下 pid") == round,
+            || count(&world.helper_log(), "Intercepted pid") == round,
         );
         if round == 1 {
             wait_until("第一次重开", Duration::from_secs(15), || {
@@ -1149,12 +1216,16 @@ fn a_copy_that_keeps_starting_bare_is_always_stopped_but_not_reopened_forever() 
     }
     // 第四次：只结束，不再重开，并且留下一条告警。
     wait_until("刹车生效", Duration::from_secs(10), || {
-        world.helper_log().contains("这次只结束、不再重开")
+        world
+            .helper_log()
+            .contains("this time it is only ended, not reopened")
     });
     let helper_log = world.helper_log();
-    assert_eq!(count(&helper_log, "已另起监护进程"), 3, "{helper_log}");
+    assert_eq!(count(&helper_log, "Started a guard"), 3, "{helper_log}");
     assert!(
-        world.alerts().contains("这次只结束、不再重开"),
+        world
+            .alerts()
+            .contains("this time it is only ended, not reopened"),
         "{}",
         world.alerts()
     );
@@ -1181,10 +1252,13 @@ fn a_bare_copy_already_running_is_dealt_with_when_the_helper_starts() {
         || world.mains().len() == 1,
     );
     let stray = world.mains().remove(0);
-    assert_eq!(stray.data_dir, "(默认)", "{stray:?}");
+    assert_eq!(stray.data_dir, "(default)", "{stray:?}");
     // 没有助手的时候，事后检查看得见它。
-    let seen = world.check_finds("没带 --user-data-dir 就在跑");
-    assert!(seen.out.contains("后台助手 没在跑"), "{seen:?}");
+    let seen = world.check_finds("is running without --user-data-dir");
+    assert!(
+        seen.out.contains("Background helper: not running"),
+        "{seen:?}"
+    );
     assert!(seen.out.contains(&format!("pid {}", stray.pid)), "{seen:?}");
 
     // 它已经跑了一阵：助手先请它退出，而不是直接强杀。
@@ -1201,9 +1275,12 @@ fn a_bare_copy_already_running_is_dealt_with_when_the_helper_starts() {
     );
     assert_ne!(proper.expect("刚等到的").pid, stray.pid);
     let helper_log = world.helper_log();
-    assert!(helper_log.contains("请它退出"), "{helper_log}");
+    assert!(helper_log.contains("asking it to quit"), "{helper_log}");
     let clean = world.must(&["check"]);
-    assert!(clean.out.contains("后台助手 在跑"), "{clean:?}");
+    assert!(
+        clean.out.contains("Background helper: running"),
+        "{clean:?}"
+    );
 }
 
 #[test]
@@ -1221,7 +1298,7 @@ fn a_bare_process_that_the_system_did_not_start_is_left_alone() {
         .expect("直接执行假 Claude");
     let _helper = world.start_helper(&[]);
     wait_until("助手看到它", Duration::from_secs(5), || {
-        world.helper_log().contains("不是系统启动的")
+        world.helper_log().contains("the system did not start it")
     });
     std::thread::sleep(Duration::from_secs(1));
     let still_running = child.try_wait().expect("看子进程的状态").is_none();
@@ -1230,7 +1307,7 @@ fn a_bare_process_that_the_system_did_not_start_is_left_alone() {
     let _ = child.kill();
     let _ = child.wait();
     assert!(still_running, "它应该还活着：{helper_log}");
-    assert!(!helper_log.contains("拦下"), "{helper_log}");
+    assert!(!helper_log.contains("Intercepted"), "{helper_log}");
     assert!(checked.ok, "{checked:?}");
 }
 
@@ -1243,8 +1320,8 @@ fn check_reports_each_sign_that_the_copy_updated_itself() {
     let copy = world.copy(name);
 
     let clean = world.must(&["check"]);
-    assert!(clean.out.contains("没有发现问题"), "{clean:?}");
-    assert!(clean.out.contains("克隆时记下的是 1.0.0"), "{clean:?}");
+    assert!(clean.out.contains("No problems found"), "{clean:?}");
+    assert!(clean.out.contains("clone recorded as 1.0.0"), "{clean:?}");
 
     // 信号一：安装器被叫来更新我们的副本。
     // 它的目标是别人（原版在更新）：不算。
@@ -1252,9 +1329,9 @@ fn check_reports_each_sign_that_the_copy_updated_itself() {
     world.must(&["check"]);
     // 目标是我们的副本，而且写在我们克隆之后：告警。
     world.arm_installer(&copy);
-    world.check_finds("安装器被叫来更新这个副本");
+    world.check_finds("installer was asked to update this copy");
     let listed = world.must(&["profile", "list"]);
-    assert!(listed.out.contains("告警 1 条"), "{listed:?}");
+    assert!(listed.out.contains("alerts: 1"), "{listed:?}");
     // 状态文件比我们的克隆还早：那是旧账，重新克隆已经把它盖过去了。
     set_modified(
         &world.installer_state(),
@@ -1265,25 +1342,30 @@ fn check_reports_each_sign_that_the_copy_updated_itself() {
 
     // 信号二：副本的版本不是我们克隆的那个。
     set_version(&copy, "9.0.0");
-    let changed = world.check_finds("副本自己变新了");
+    let changed = world.check_finds("the copy updated itself");
     assert!(
-        changed.out.contains("我们克隆的是 1.0.0，现在是 9.0.0"),
+        changed.out.contains("cloned 1.0.0, now 9.0.0"),
         "{changed:?}"
     );
     // 只报告：照样启动，也不把副本降级回去。
     let ran = world.must(&["launch", name]);
-    assert!(ran.out.contains("版本 9.0.0"), "{ran:?}");
+    assert!(ran.out.contains("version 9.0.0"), "{ran:?}");
     assert!(
-        ran.err.contains("警告：关闭自更新失效：副本自己变新了"),
+        ran.err
+            .contains("Warning: Auto-update is no longer blocked: the copy updated itself"),
         "{ran:?}"
     );
     assert!(
-        world.log(name).contains("告警：关闭自更新失效"),
+        world
+            .log(name)
+            .contains("Alert: Auto-update is no longer blocked"),
         "{}",
         world.log(name)
     );
     assert!(
-        world.alerts().contains(&format!("{name}：关闭自更新失效")),
+        world
+            .alerts()
+            .contains(&format!("{name}: Auto-update is no longer blocked")),
         "{}",
         world.alerts()
     );
@@ -1294,16 +1376,16 @@ fn check_reports_each_sign_that_the_copy_updated_itself() {
     // 原版后来超过了它：重新克隆，记录跟着更新，告警消失。
     world.install_original("10.0.0", &[]);
     let ran = world.must(&["launch", name]);
-    assert!(ran.out.contains("版本 10.0.0"), "{ran:?}");
+    assert!(ran.out.contains("version 10.0.0"), "{ran:?}");
     let running = world.mains();
     assert_eq!(running.len(), 1, "{running:?}");
     world.quit(name, running[0].pid);
     let ran = world.must(&["check"]);
-    assert!(ran.out.contains("克隆时记下的是 10.0.0"), "{ran:?}");
+    assert!(ran.out.contains("clone recorded as 10.0.0"), "{ran:?}");
 
     // 信号三：数据目录里有 Claude 准备安装更新时留下的标记。
     world.leave_update_marker(name, "10.0.0", "11.0.0");
-    world.check_finds("留下的标记（10.0.0 → 11.0.0）");
+    world.check_finds("pending-update marker in the data folder (10.0.0 → 11.0.0)");
 }
 
 #[test]
@@ -1323,15 +1405,19 @@ fn a_marker_left_during_the_run_is_reported_when_claude_exits() {
     world.quit(name, running[0].pid);
     let log = world.log(name);
     let alert = log
-        .find("告警：关闭自更新失效：数据目录里有 Claude 准备安装更新时留下的标记（1.0.0 → 2.0.0）")
+        .find("Alert: Auto-update is no longer blocked: Claude left a pending-update marker in the data folder (1.0.0 → 2.0.0)")
         .unwrap_or_else(|| panic!("退出时应该报出标记：{log}"));
-    let ended = log.rfind("监护结束").expect("监护结束");
+    let ended = log.rfind("guard finished").expect("监护结束");
     assert!(alert < ended, "{log}");
-    assert_eq!(world.alerts().matches("留下的标记").count(), 1);
+    assert_eq!(world.alerts().matches("pending-update marker").count(), 1);
 
     // 下次启动时它还在（假 Claude 不会像真的那样自己把标记删掉）：再提醒一次，照样启动。
     let ran = world.must(&["launch", name]);
-    assert!(ran.err.contains("警告：关闭自更新失效"), "{ran:?}");
+    assert!(
+        ran.err
+            .contains("Warning: Auto-update is no longer blocked"),
+        "{ran:?}"
+    );
     assert_eq!(world.mains().len(), 1);
 }
 
@@ -1343,7 +1429,12 @@ fn the_helper_reports_a_problem_once_when_it_appears() {
     world.must(&["profile", "create", name]);
     // 每秒检查一次。
     let _helper = world.start_helper(&[("CLAUDE_PROFILES_AUDIT_SECS", "1")]);
-    let reported = |world: &World| world.alerts().matches("安装器被叫来更新这个副本").count();
+    let reported = |world: &World| {
+        world
+            .alerts()
+            .matches("installer was asked to update this copy")
+            .count()
+    };
 
     std::thread::sleep(Duration::from_millis(1500));
     assert!(world.alerts().is_empty(), "{}", world.alerts());
@@ -1355,8 +1446,12 @@ fn the_helper_reports_a_problem_once_when_it_appears() {
     // 同一个问题一直在，不重复报。
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(reported(&world), 1, "{}", world.alerts());
-    assert_eq!(world.helper_log().matches("告警（x）").count(), 1);
-    assert!(world.log(name).contains("告警：关闭自更新失效"));
+    assert_eq!(world.helper_log().matches("Alert (x)").count(), 1);
+    assert!(
+        world
+            .log(name)
+            .contains("Alert: Auto-update is no longer blocked")
+    );
 
     // 问题没了又出现，算新的一次。
     std::fs::remove_file(world.installer_state()).expect("拿掉状态文件");
@@ -1372,26 +1467,39 @@ fn the_helper_reports_a_problem_once_when_it_appears() {
 fn only_one_helper_runs_for_a_root() {
     let world = World::new("one-helper");
     let status = world.cli(&["helper", "status"]);
-    assert!(!status.ok && status.out.contains("没在跑"), "{status:?}");
+    assert!(
+        !status.ok && status.out.contains("not running"),
+        "{status:?}"
+    );
 
     let first = world.start_helper(&[]);
     // 第二个发现已经有一个了，自己让开；退出码是 0，launchd 不会因此反复拉起它。
     let second = world.cli_with(&["helper", "run"], &[("CLAUDE_PROFILES_HELPER_SECS", "10")]);
     assert!(second.ok, "{second:?}");
-    assert!(second.err.contains("已经有一个后台助手在跑"), "{second:?}");
+    assert!(
+        second
+            .err
+            .contains("A background helper is already running"),
+        "{second:?}"
+    );
 
     let status = world.cli(&["helper", "status"]);
     assert!(status.ok, "{status:?}");
     assert!(
-        status.out.contains(&format!("在跑，pid {}", first.pid())),
+        status
+            .out
+            .contains(&format!("running, pid {}", first.pid())),
         "{status:?}"
     );
     // 没有装成 launchd 任务：只是手动跑着。
-    assert!(status.out.contains("没有装载"), "{status:?}");
+    assert!(status.out.contains("not loaded"), "{status:?}");
 
     drop(first);
     let status = world.cli(&["helper", "status"]);
-    assert!(!status.ok && status.out.contains("没在跑"), "{status:?}");
+    assert!(
+        !status.ok && status.out.contains("not running"),
+        "{status:?}"
+    );
 }
 
 // ───────────── 监护跟上应用内重启、界面进程、从 Dock 启动失败的提示、边框 ─────────────
@@ -1531,9 +1639,9 @@ impl World {
         self.log(name)
             .lines()
             .filter_map(|line| {
-                line.split_once("起了界面进程（pid ")?
+                line.split_once("Spawned the UI process (pid ")?
                     .1
-                    .split_once('）')?
+                    .split_once(')')?
                     .0
                     .parse()
                     .ok()
@@ -1646,7 +1754,7 @@ fn a_claude_that_restarts_itself_is_followed() {
     assert_eq!(first.len(), 1, "{first:?}");
 
     wait_until("监护进程跟上重启", Duration::from_secs(10), || {
-        world.log(name).contains("接着监护")
+        world.log(name).contains("still guarding")
     });
     let second = world.mains();
     assert_eq!(second.len(), 1, "{second:?}");
@@ -1655,25 +1763,31 @@ fn a_claude_that_restarts_itself_is_followed() {
     let log = world.log(name);
     assert!(
         log.contains(&format!(
-            "Claude 自己重启了（pid {} → {}）",
+            "Claude restarted itself (pid {} → {})",
             first[0].pid, second[0].pid
         )),
         "{log}"
     );
-    assert!(!log.contains("监护结束"), "{log}");
+    assert!(!log.contains("guard finished"), "{log}");
 
     // 锁一直在监护进程手里：删不了。
     // （这里不再试“重复启动只激活”：重启出来的假 Claude 是辅助程序直接起的，系统不知道它是这个应用的
     // 实例——真的 Claude 起来后会自己向系统登记，假的没有界面、不会登记——所以 `open` 会另起一个。）
     let refused = world.cli(&["profile", "delete", name]);
-    assert!(!refused.ok && refused.err.contains("正在"), "{refused:?}");
+    assert!(
+        !refused.ok && refused.err.contains("quit it first"),
+        "{refused:?}"
+    );
     assert_eq!(world.mains(), second);
 
     // 重启出来的那个退出，监护才结束。
     world.quit(name, second[0].pid);
     let log = world.log(name);
     assert!(
-        log.contains(&format!("Claude（pid {}）已退出，监护结束", second[0].pid)),
+        log.contains(&format!(
+            "Claude (pid {}) exited; guard finished",
+            second[0].pid
+        )),
         "{log}"
     );
     world.assert_nothing_running();
@@ -1699,17 +1813,21 @@ fn a_restart_that_drops_the_flag_is_not_followed() {
     wait_until(
         "监护进程发现重启出来的没带参数",
         Duration::from_secs(10),
-        || world.log(name).contains("不跟它，监护到此为止"),
+        || {
+            world
+                .log(name)
+                .contains("Not following it; the guard stops here")
+        },
     );
     wait_until("监护结束", Duration::from_secs(5), || {
-        world.log(name).contains("监护结束")
+        world.log(name).contains("guard finished")
     });
     // 那个没带参数的还在跑：它不是这个 profile 了。归后台助手拦（这个测试里没起助手），事后检查看得见。
     let stray = world.mains();
     assert_eq!(stray.len(), 1, "{stray:?}");
     assert_ne!(stray[0].pid, first[0].pid);
-    assert_eq!(stray[0].data_dir, "(默认)", "{stray:?}");
-    world.check_finds("没带 --user-data-dir 就在跑");
+    assert_eq!(stray[0].data_dir, "(default)", "{stray:?}");
+    world.check_finds("is running without --user-data-dir");
 }
 
 #[test]
@@ -1720,10 +1838,10 @@ fn the_ui_process_comes_and_goes_with_claude() {
     world.must(&["profile", "create", name]);
     // 菜单栏项关掉：测试不往真的菜单栏上放东西。边框开着，界面进程照样要起。
     let set = world.must(&["profile", "set", name, "menu", "off"]);
-    assert!(set.out.contains("菜单栏项 关"), "{set:?}");
+    assert!(set.out.contains("menu bar item off"), "{set:?}");
     let shown = world.must(&["profile", "show", name]);
     assert!(
-        shown.out.contains("边框 开") && shown.out.contains("菜单栏项 关"),
+        shown.out.contains("window border on") && shown.out.contains("menu bar item off"),
         "{shown:?}"
     );
 
@@ -1735,7 +1853,7 @@ fn the_ui_process_comes_and_goes_with_claude() {
     wait_until("界面进程起来", Duration::from_secs(5), || {
         world
             .log(name)
-            .contains(&format!("界面进程起来了：跟 pid {claude}"))
+            .contains(&format!("UI process up: following pid {claude}"))
     });
     let uis = world.ui_pids(name);
     assert_eq!(uis.len(), 1, "{}", world.log(name));
@@ -1754,9 +1872,9 @@ fn the_ui_process_comes_and_goes_with_claude() {
         !alive(uis[0])
     });
     let log = world.log(name);
-    assert!(log.contains("界面进程结束："), "{log}");
-    assert!(!log.contains("没有自己退出"), "{log}");
-    assert!(!log.contains("建了第"), "{log}");
+    assert!(log.contains("UI process finished: "), "{log}");
+    assert!(!log.contains("did not exit on its own"), "{log}");
+    assert!(!log.contains("Created border window number"), "{log}");
     world.assert_nothing_running();
 
     // 删 profile 时那份程序一起删。
@@ -1826,7 +1944,7 @@ fn the_ui_process_also_runs_when_started_from_the_wrapper() {
     wait_until("界面进程起来", Duration::from_secs(10), || {
         world
             .log(name)
-            .contains(&format!("界面进程起来了：跟 pid {claude}"))
+            .contains(&format!("UI process up: following pid {claude}"))
     });
     let uis = world.ui_pids(name);
     assert_eq!(uis.len(), 1, "{}", world.log(name));
@@ -1836,7 +1954,7 @@ fn the_ui_process_also_runs_when_started_from_the_wrapper() {
     let log = world.log(name);
     let guard: i32 = log
         .lines()
-        .find(|line| line.contains("起了界面进程（pid "))
+        .find(|line| line.contains("Spawned the UI process (pid "))
         .and_then(|line| line.split_once('[')?.1.split_once(']')?.0.parse().ok())
         .expect("日志行里的 pid");
     assert!(
@@ -1853,11 +1971,11 @@ fn the_ui_process_also_runs_when_started_from_the_wrapper() {
     open_wrapper();
     wait_until("第二次点击被处理", Duration::from_secs(10), || {
         let log = world.log(name);
-        log.contains("已切到前台") || log.contains("切不到前台")
+        log.contains("brought to the front") || log.contains("switching to it failed")
     });
-    if world.log(name).contains("切不到前台") {
+    if world.log(name).contains("switching to it failed") {
         wait_until("提示框自己关掉", Duration::from_secs(10), || {
-            world.log(name).contains("提示框关掉了")
+            world.log(name).contains("Alert closed")
         });
     }
     assert_eq!(world.mains().len(), 1);
@@ -1869,8 +1987,8 @@ fn the_ui_process_also_runs_when_started_from_the_wrapper() {
         !alive(uis[0])
     });
     let log = world.log(name);
-    assert!(log.contains("界面进程结束："), "{log}");
-    assert!(!log.contains("没有自己退出"), "{log}");
+    assert!(log.contains("UI process finished: "), "{log}");
+    assert!(!log.contains("did not exit on its own"), "{log}");
     world.assert_nothing_running();
 }
 
@@ -1892,18 +2010,21 @@ fn the_ui_starts_when_the_look_is_switched_on_later() {
     // 运行中把边框打开：监护进程隔几秒看一眼设置，这时才起它。
     world.must(&["profile", "set", name, "border", "on"]);
     wait_until("界面进程起来", Duration::from_secs(8), || {
-        world.log(name).contains("界面进程起来了")
+        world.log(name).contains("UI process up")
     });
     let uis = world.ui_pids(name);
     assert_eq!(uis.len(), 1);
 
     // 坏的设置值不改文件。
     let bad = world.cli(&["profile", "set", name, "width", "99"]);
-    assert!(!bad.ok && bad.err.contains("1 到 10"), "{bad:?}");
+    assert!(!bad.ok && bad.err.contains("between 1 and 10"), "{bad:?}");
     let bad = world.cli(&["profile", "set", name, "colour", "red"]);
-    assert!(!bad.ok && bad.err.contains("能改的有"), "{bad:?}");
+    assert!(
+        !bad.ok && bad.err.contains("The ones you can change"),
+        "{bad:?}"
+    );
     let shown = world.must(&["profile", "show", name]);
-    assert!(shown.out.contains("粗 3"), "{shown:?}");
+    assert!(shown.out.contains("width 3"), "{shown:?}");
 
     let claude = world.mains()[0].pid;
     world.quit(name, claude);
@@ -1930,7 +2051,7 @@ fn a_ui_process_that_dies_is_restarted_a_few_times() {
             Duration::from_secs(8),
             || {
                 world.ui_pids(name).len() == round
-                    && world.log(name).matches("界面进程起来了").count() == round
+                    && world.log(name).matches("UI process up").count() == round
             },
         );
         let ui = world.ui_pids(name)[round - 1];
@@ -1938,12 +2059,17 @@ fn a_ui_process_that_dies_is_restarted_a_few_times() {
         wait_until(
             "监护进程发现它没了",
             Duration::from_secs(3),
-            || world.log(name).matches("意外退出").count() == round,
+            || world.log(name).matches("exited unexpectedly").count() == round,
         );
     }
     let log = world.log(name);
-    assert!(log.contains("2 秒后重起（第 3 次）"), "{log}");
-    assert!(log.contains("已经重起过 3 次，这次运行不再起它"), "{log}");
+    assert!(log.contains("restarting in 2 seconds (attempt 3)"), "{log}");
+    assert!(
+        log.contains(
+            "it has been restarted 3 times already and will not be started again this run"
+        ),
+        "{log}"
+    );
     std::thread::sleep(Duration::from_millis(2600));
     assert_eq!(world.ui_pids(name).len(), 4, "{}", world.log(name));
 
@@ -1969,11 +2095,15 @@ fn too_many_windows_turn_the_borders_off_for_this_run() {
     wait_until(
         "界面进程因为窗口太多退出",
         Duration::from_secs(12),
-        || world.alerts().contains("窗口数超过了上限，边框已停用"),
+        || {
+            world
+                .alerts()
+                .contains("went over its window limit, so the window border is off")
+        },
     );
     let log = world.log(name);
-    assert!(log.contains("超过上限 4"), "{log}");
-    assert!(log.contains("自己名下的窗口有 20 个"), "{log}");
+    assert!(log.contains("over the limit of 4"), "{log}");
+    assert!(log.contains("It owns 20 windows"), "{log}");
     let ui = world.ui_pids(name)[0];
     wait_until("界面进程退出", Duration::from_secs(2), || !alive(ui));
     // 它一退出，它名下的窗口一个不剩。
@@ -2005,14 +2135,17 @@ fn a_failed_launch_from_the_wrapper_shows_an_alert() {
         ],
     );
     wait_until("包装应用弹出提示", Duration::from_secs(10), || {
-        world.log(name).contains("弹出提示：")
+        world.log(name).contains("showing an alert: ")
     });
     let log = world.log(name);
     let line = log
         .lines()
-        .find(|line| line.contains("弹出提示："))
+        .find(|line| line.contains("showing an alert: "))
         .expect("刚等到的");
-    assert!(line.contains("原版也不能用来克隆"), "{line}");
+    assert!(
+        line.contains("the original can't be used to clone a new one"),
+        "{line}"
+    );
     // 日志每行是 `时间 [pid] 内容`：弹提示的是包装应用自己的进程。
     let pid: i32 = line
         .split_once('[')
@@ -2028,7 +2161,9 @@ fn a_failed_launch_from_the_wrapper_shows_an_alert() {
     );
     // 没人点：到时限自己关掉，进程退出，不留窗口。
     wait_until("提示框自己关掉", Duration::from_secs(8), || {
-        world.log(name).contains("提示框关掉了：到了时限，自己关的")
+        world
+            .log(name)
+            .contains("Alert closed: timed out and closed itself")
     });
     wait_until("包装应用的进程退出", Duration::from_secs(3), || !alive(pid));
     assert_eq!(world.windows_of(pid), []);
@@ -2070,7 +2205,7 @@ fn a_border_is_made_once_and_follows_its_window() {
     assert_eq!(show.count("create "), 1, "{:#?}", show.said);
     assert_eq!(show.tally("created"), 1);
     assert_eq!(show.counts.iter().max(), Some(&1), "{:?}", show.counts);
-    assert!(show.count("建了第") == 1);
+    assert!(show.count("Created border window number") == 1);
 
     if world.screen_locked() {
         eprintln!("屏幕锁着：边框对不对得齐这一项没有测（只测了“只建一次、窗口数不变”）");
@@ -2107,7 +2242,9 @@ fn more_windows_than_the_pool_get_no_extra_borders() {
     assert_eq!(show.count("create "), 8, "{:#?}", show.said);
     assert_eq!(show.counts.iter().max(), Some(&8), "{:?}", show.counts);
     assert!(
-        show.said.iter().any(|line| line.contains("边框最多 8 个")),
+        show.said
+            .iter()
+            .any(|line| line.contains("at most 8 borders")),
         "{:#?}",
         show.said
     );
@@ -2115,7 +2252,7 @@ fn more_windows_than_the_pool_get_no_extra_borders() {
     assert_eq!(
         show.said
             .iter()
-            .filter(|line| line.contains("边框最多 8 个"))
+            .filter(|line| line.contains("at most 8 borders"))
             .count(),
         1
     );
@@ -2132,7 +2269,7 @@ fn leaked_windows_make_the_overlay_quit() {
     assert!(
         show.said
             .iter()
-            .any(|line| line.contains("自己名下的窗口有 21 个，超过上限 5")),
+            .any(|line| line.contains("It owns 21 windows, over the limit of 5")),
         "{:#?}",
         show.said
     );
@@ -2158,8 +2295,8 @@ fn nothing_is_touched_while_paused_and_one_alignment_follows() {
         &["pause=1500:3000"],
     );
     assert_eq!(show.code, Some(0), "{show:#?}");
-    let paused = show.position("暂停（测试暂停）");
-    let resumed = show.position("恢复（测试暂停结束）");
+    let paused = show.position("Paused (test pause)");
+    let resumed = show.position("Resumed (test pause ended)");
     assert!(paused < resumed);
     let during: Vec<&String> = show.said[paused..resumed]
         .iter()
@@ -2241,7 +2378,7 @@ impl World {
                 self.mains()
                     .iter()
                     .any(|main| Path::new(&main.data_dir) == self.data_dir(name))
-                    && self.log(name).contains("数据目录生效")
+                    && self.log(name).contains("data folder confirmed")
             },
         );
         self.mains()
@@ -2332,16 +2469,19 @@ fn a_link_reaches_the_right_profile() {
     // 日志里有每一条的去向，但没有链接里的参数。
     let log = world.router_log();
     assert!(
-        log.contains("cp-e2e://login/callback?… → 甲（在运行）"),
+        log.contains("cp-e2e://login/callback?… → 甲 (running)"),
         "{log}"
     );
-    assert!(log.contains("cp-e2e://to-b#… → 乙（在运行）"), "{log}");
-    assert_eq!(log.matches("没有选").count(), 2, "{log}");
-    assert!(log.contains("不转"), "{log}");
+    assert!(log.contains("cp-e2e://to-b#… → 乙 (running)"), "{log}");
+    assert_eq!(log.matches("nothing was chosen").count(), 2, "{log}");
+    assert!(log.contains("not forwarded"), "{log}");
     assert!(!log.contains("SECRET"), "{log}");
     // 冒名的那个一条都没收到，日志里说了为什么不算它。
     assert_eq!(world.bare_urls(), Vec::<String>::new());
-    assert!(log.contains(&format!("不把 pid {impostor_pid}")), "{log}");
+    assert!(
+        log.contains(&format!("Not treating pid {impostor_pid}")),
+        "{log}"
+    );
     world.kill(impostor_pid);
 
     world.quit("甲", first.pid);
@@ -2381,11 +2521,11 @@ fn a_link_starts_something_when_nothing_is_running() {
         world.urls(name) == [url]
     });
     let main = world.runs_properly(name).expect("应该是经监护进程起来的");
-    assert!(world.log(name).contains("数据目录生效"));
+    assert!(world.log(name).contains("data folder confirmed"));
     assert!(
         world
             .router_log()
-            .contains("cp-e2e://wake-up?… → 独一个（先启动了它）"),
+            .contains("cp-e2e://wake-up?… → 独一个 (started it first)"),
         "{}",
         world.router_log()
     );
@@ -2411,7 +2551,7 @@ fn the_system_hands_links_to_the_router_and_the_guard_takes_them_back() {
     world.plain_look(name);
     let ran = world.cli_with(&["router", "install"], &env);
     // 这个协议只有路由一家声明：一登记系统就已经交给它了。
-    assert!(ran.ok && ran.out.contains("交给它"), "{ran:?}");
+    assert!(ran.ok && ran.out.contains("go to it"), "{ran:?}");
     let router = world.apps().join("Claude Profiles Router.app");
     assert_eq!(world.handler_of(&scheme), router.to_string_lossy());
     // 系统起路由的时候带不上测试的环境变量，“只看测试目录”这一条写进它的包里（写完重新签名）。
@@ -2430,7 +2570,7 @@ fn the_system_hands_links_to_the_router_and_the_guard_takes_them_back() {
         ],
     );
     let status = world.cli_with(&["router", "status"], &env);
-    assert!(status.out.contains("现在交给路由"), "{status:?}");
+    assert!(status.out.contains("now goes to the router"), "{status:?}");
 
     // 像点了一条链接那样：交给系统，系统起路由，路由递给在跑的那个。
     let main = world.launch_and_confirm(name, &[]);
@@ -2472,18 +2612,18 @@ fn the_system_hands_links_to_the_router_and_the_guard_takes_them_back() {
     wait_until(
         "监护进程把链接拿回来",
         Duration::from_secs(10),
-        || world.log(name).contains("链接拿回来交给路由了"),
+        || world.log(name).contains("links taken back for the router"),
     );
     assert_eq!(world.handler_of(&scheme), router.to_string_lossy());
     assert!(world.log(name).contains("Thief.app"), "{}", world.log(name));
     // 第二次看的时候还在手里：不再记。
     std::thread::sleep(Duration::from_millis(3500));
-    assert_eq!(world.log(name).matches("拿回来").count(), 1);
+    assert_eq!(world.log(name).matches("taken back").count(), 1);
     world.quit(name, main.pid);
 
     // 卸掉：路由应用没了，系统不再把链接交给它。
     let ran = world.cli_with(&["router", "uninstall"], &env);
-    assert!(ran.ok && ran.out.contains("已删除"), "{ran:?}");
+    assert!(ran.ok && ran.out.contains("Deleted"), "{ran:?}");
     assert!(!router.exists());
     assert_ne!(world.handler_of(&scheme), router.to_string_lossy());
     run(LSREGISTER, &["-u".as_ref(), thief.as_os_str()]);
@@ -2546,7 +2686,7 @@ fn the_real_chooser_delivers_what_was_pressed() {
             && world.urls("丁") == ["cp-e2e://p1"]
     });
     assert_eq!(
-        world.router_log().matches("没有选").count(),
+        world.router_log().matches("nothing was chosen").count(),
         2,
         "{}",
         world.router_log()
@@ -2572,7 +2712,7 @@ fn the_manager_window_creates_restyles_opens_and_deletes() {
         world
             .must(&["profile", "list"])
             .out
-            .contains("还没有 profile")
+            .contains("No profiles yet")
     );
 
     // 直接跑应用包里的主程序（不经 LaunchServices），带着测试世界的那套环境：它叫的命令行会继承下去。
@@ -2611,10 +2751,10 @@ fn the_manager_window_creates_restyles_opens_and_deletes() {
     );
     let look = world.must(&["profile", "show", "甲"]).out;
     assert!(
-        look.contains("#d9a441") && look.contains("名字标签 关"),
+        look.contains("#d9a441") && look.contains("name label off"),
         "{look}"
     );
-    assert!(look.contains("边框 开"), "{look}");
+    assert!(look.contains("window border on"), "{look}");
     let main = world.runs_properly("甲").expect("管理界面启动了它");
 
     // 在运行的时候删不掉。

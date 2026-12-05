@@ -26,20 +26,23 @@ fn watch_forks(secs: u64, filter: Option<&str>) -> ExitCode {
     let watch = match ffi::ProcWatch::new(1) {
         Ok(w) => w,
         Err(e) => {
-            eprintln!("盯不了 launchd 的 fork: {e}");
+            eprintln!("Can't watch launchd's forks: {e}");
             return ExitCode::FAILURE;
         }
     };
     let mut known: HashSet<i32> = ffi::all_pids().into_iter().collect();
     let deadline = Instant::now() + Duration::from_secs(secs);
     let (mut forks, mut execs, mut shown) = (0u32, 0u32, 0u32);
-    println!("开始盯 pid 1，已有进程 {} 个，持续 {secs} 秒", known.len());
+    println!(
+        "Watching pid 1 for {secs} seconds; {} processes already exist",
+        known.len()
+    );
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         let event = match watch.wait(left.as_millis().min(1000) as u64) {
             Ok(Some(ev)) => ev,
             Ok(None) => continue,
             Err(e) => {
-                eprintln!("kevent 失败: {e}");
+                eprintln!("kevent failed: {e}");
                 return ExitCode::FAILURE;
             }
         };
@@ -66,7 +69,7 @@ fn watch_forks(secs: u64, filter: Option<&str>) -> ExitCode {
             }
         }
     }
-    println!("结束：fork 事件 {forks} 次，exec 事件 {execs} 次，符合过滤条件的报告 {shown} 条");
+    println!("Done: {forks} fork events, {execs} exec events, {shown} reports matching the filter");
     ExitCode::SUCCESS
 }
 
@@ -86,7 +89,7 @@ fn report(pid: i32, when: &str, filter: Option<&str>) -> bool {
     let args = ffi::pid_args(pid);
     let profile = args.as_deref().and_then(user_data_dir);
     println!(
-        "[{when}] pid {pid}，启动后 {lag_ms} ms\n  路径 {path}\n  参数个数 {:?}\n  数据目录 {profile:?}\n  父进程和进程组 {:?}",
+        "[{when}] pid {pid}, {lag_ms} ms after start\n  path {path}\n  argument count {:?}\n  data folder {profile:?}\n  parent and process group {:?}",
         args.as_ref().map(Vec::len),
         ffi::pid_parent_and_group(pid)
     );
@@ -94,17 +97,17 @@ fn report(pid: i32, when: &str, filter: Option<&str>) -> bool {
 }
 
 fn show_args(pid: i32) -> ExitCode {
-    println!("路径 {:?}", ffi::pid_path(pid));
+    println!("path {:?}", ffi::pid_path(pid));
     match ffi::pid_args(pid) {
         Some(args) => {
-            println!("数据目录 {:?}", user_data_dir(&args));
+            println!("data folder {:?}", user_data_dir(&args));
             for (i, a) in args.iter().enumerate() {
                 println!("  [{i}] {a}");
             }
             ExitCode::SUCCESS
         }
         None => {
-            eprintln!("读不到 pid {pid} 的参数");
+            eprintln!("Can't read the arguments of pid {pid}");
             ExitCode::FAILURE
         }
     }
@@ -122,7 +125,7 @@ fn show_files(pid: i32) -> ExitCode {
             ExitCode::SUCCESS
         }
         None => {
-            eprintln!("读不到 pid {pid} 打开的文件");
+            eprintln!("Can't read the open files of pid {pid}");
             ExitCode::FAILURE
         }
     }
@@ -135,7 +138,7 @@ fn singleton(dir: &Path) -> ExitCode {
     let target = match std::fs::read_link(&link) {
         Ok(t) => t.to_string_lossy().into_owned(),
         Err(e) => {
-            println!("没有锁（{e}）：这个数据目录目前没有实例在用");
+            println!("No lock ({e}): no instance is using this data folder right now");
             return ExitCode::from(1);
         }
     };
@@ -144,7 +147,7 @@ fn singleton(dir: &Path) -> ExitCode {
         .next()
         .and_then(|p| p.parse::<i32>().ok())
     else {
-        println!("锁的内容看不懂: {target}");
+        println!("Can't make sense of the lock: {target}");
         return ExitCode::FAILURE;
     };
     let alive = ffi::pid_alive(pid);
@@ -154,7 +157,7 @@ fn singleton(dir: &Path) -> ExitCode {
         .and_then(user_data_dir)
         .is_some_and(|d| Path::new(d) == dir);
     println!(
-        "锁 -> {target}\n  pid {pid} 活着: {alive}\n  路径 {:?}\n  命令行带同一数据目录: {same_dir}",
+        "lock -> {target}\n  pid {pid} alive: {alive}\n  path {:?}\n  same data folder on its command line: {same_dir}",
         ffi::pid_path(pid)
     );
     if alive && same_dir {
@@ -167,9 +170,9 @@ fn singleton(dir: &Path) -> ExitCode {
 /// 列出所有 Claude 主进程和它们用的数据目录。
 fn claudes() -> ExitCode {
     for claude in procs::claude_mains() {
-        let dir = claude.data_dir.as_deref().unwrap_or("(默认)");
+        let dir = claude.data_dir.as_deref().unwrap_or("(default)");
         println!(
-            "pid {}  数据目录 {dir}\n  {}",
+            "pid {}  data folder {dir}\n  {}",
             claude.pid,
             claude.path.display()
         );

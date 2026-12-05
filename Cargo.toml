@@ -31,11 +31,12 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "objc2-core-foundation",
     "NSArray", "NSAttributedString", "NSBundle", "NSData", "NSDate", "NSDictionary",
     "NSDistributedNotificationCenter", "NSEnumerator", "NSError", "NSFileHandle", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSRunLoop",
-    "NSString", "NSThread", "NSTimer", "NSURL", "NSValue",
+    "NSAffineTransform", "NSString", "NSThread", "NSTimer", "NSURL", "NSValue",
 ] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "libc", "objc2-core-foundation",
-    "NSActionCell", "NSAlert", "NSAppearance", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSButtonCell", "NSCell", "NSColor",
+    "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityElement", "NSClipView", "NSScrollView",
+    "NSActionCell", "NSAffineTransform", "NSHapticFeedback", "NSAlert", "NSAppearance", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSButtonCell", "NSCell", "NSColor",
     "NSGradient", "NSShadow", "NSSlider", "NSSliderCell", "NSTrackingArea", "NSVisualEffectView",
     "NSColorSpace", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext",
     "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPanel", "NSParagraphStyle", "NSPopUpButton", "NSResponder", "NSRunningApplication",

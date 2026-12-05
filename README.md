@@ -53,6 +53,9 @@ mkdir -p ~/.local/bin
 cp target/release/claude-profiles target/release/claude-profiles-ui ~/.local/bin/
 ```
 
+以后更新时**先删掉旧的再拷**（`rm ~/.local/bin/claude-profiles ~/.local/bin/claude-profiles-ui`）：
+直接覆盖一个正在用的程序文件，系统会认为它的签名失效，一运行就被杀掉。
+
 ## 用法
 
 ### 管理界面
@@ -62,16 +65,32 @@ claude-profiles manager install
 ```
 
 会在 `~/Applications/Claude Profiles/` 里生成 `Claude Profiles.app`，双击打开（也可以拖进 Dock）。
-左边是 profile 列表，右边是选中那个的状态、版本、数据目录、颜色和三个显示开关；
-**New Profile…** 新建，**Open / Bring to Front** 启动或切到前台，**Delete…** 删除（可以选连数据一起删）。
+左边是 profile 列表，右边是选中那个的状态、颜色、三个显示开关、用量、版本、数据目录、占用大小和快捷键；
+**New Profile** 新建，**Open / Bring to Front** 启动或切到前台，**Quit** 请它退出，**Delete…** 删除（可以选连数据一起删）。
+
+- **用量**：5 小时额度和每周额度各用了百分之几。数字是 Claude 自己记在数据目录里的，这里只是读出来（不联网），
+  所以写着“多久以前的数”；没登录过的 profile 没有。
+- **快捷键**：点 **Record…** 再按一组键（字母、数字、空格要带 `⌘` `⌃` `⌥` 之一，`F1`–`F12` 可以单独用），
+  以后在任何程序里按它，都把这个 profile 的 Claude 切到前台。只在它运行着的时候管用；不需要任何隐私权限。
 不装它也行，下面的命令做的是同样的事；`claude-profiles manager` 可以不装直接打开窗口。
 
 ![管理界面](assets/manager.png)
 
-窗口底下是系统的毛玻璃，左下角的 **Translucency** 滑块调它有多透；菜单栏徽标点开的面板跟着同一个设置。
-按钮和开关的光晕用的是选中那个 profile 的颜色。
+窗口底下是系统的毛玻璃，左下角的 **Translucency** 调它有多透；菜单栏面板跟着同一个设置。
+
+每个运行着的 profile 在菜单栏有一个带颜色的徽标：**左键点它**打开管理窗口并选中这个 profile，
+**右键（或按住 Control 点）**出一个小面板，里面有边框和名字标签的开关、切到前台、打开管理窗口和退出。
 
 <img src="assets/menu.png" alt="菜单栏徽标点开的面板" width="272">
+
+键盘和辅助功能：
+
+- 管理窗口里 `↑` `↓` 换选中的 profile，`↩` 打开，`⌘N` 新建，`⌘O` 打开，`⇧⌘R` 在 Finder 里显示数据目录，`⌘⌫` 删除；
+  系统开了“键盘导航”的话，`Tab` 能走到每一行、每个色块、每个开关和按钮，`空格` 等于点它。profile 多了列表自己能滚。
+- 菜单栏面板打开后 `↑` `↓` 换行，`↩` 或 `空格` 等于点它，`Esc` 收起。
+- 每个能点的东西都是真的按钮，VoiceOver 念得出它是什么、开着没有；画出来的字（版本、数据目录、提示）也报给了辅助功能。
+- 跟着“系统设置 › 辅助功能 › 显示”走：**降低透明度**时表面不透（滑块停用），**增强对比度**时细线和次要的字加重，
+  **减少动态效果**时不做淡入淡出和滑动过渡。
 
 ### 建一个 profile 并启动
 
@@ -94,15 +113,16 @@ claude-profiles launch 工作
 
 | 命令 | 作用 |
 |---|---|
-| `profile create <名字>` | 建一个 profile；已有同名的就补齐并重新生成包装应用 |
+| `profile create <name>` | 建一个 profile；已有同名的就补齐并重新生成包装应用 |
 | `profile list` | 列出所有 profile：副本版本、有没有数据、在不在运行 |
-| `profile show <名字>` | 看外观设置 |
-| `profile set <名字> color <#rrggbb\|名字>` | 改颜色。名字：coral indigo teal amber purple rose sky green |
-| `profile set <名字> border\|label\|menu on\|off` | 开关边框、名字标签、菜单栏项 |
-| `profile set <名字> width 1-10` | 边框粗细 |
-| `profile delete <名字> [--with-data]` | 删包装应用和副本；加 `--with-data` 连数据（登录状态）一起删 |
-| `launch <名字>` | 启动；已在运行就只切到前台 |
-| `plan <名字>` | 演练：现在启动会怎么处理（只看不做） |
+| `profile show <name>` | 看外观设置 |
+| `profile set <name> color <#rrggbb\|name>` | 改颜色。名字：coral indigo teal amber purple rose sky green |
+| `profile set <name> border\|label\|menu on\|off` | 开关边框、名字标签、菜单栏项 |
+| `profile set <name> width 1-10` | 边框粗细 |
+| `profile set <name> shortcut <keys>\|none` | 全局快捷键，比如 `ctrl+opt+1`、`cmd+shift+f5`；`none` 清掉 |
+| `profile delete <name> [--with-data]` | 删包装应用和副本；加 `--with-data` 连数据（登录状态）一起删 |
+| `launch <name>` | 启动；已在运行就只切到前台 |
+| `plan <name>` | 演练：现在启动会怎么处理（只看不做） |
 | `check` | 检查关闭自更新有没有失效、有没有该拦而没拦的副本在跑 |
 | `helper install \| uninstall \| status` | 后台助手（登录时启动，拦下不带参数启动的副本） |
 | `router install \| uninstall \| status` | 链接路由（接管 `claude://`） |
@@ -139,7 +159,7 @@ Claude 每次启动都会把 `claude://` 设回它自己；经 claude-profiles �
 包装应用和后台助手里各有一份程序的拷贝。更新了程序，要重新生成它们才会用上新的：
 
 ```bash
-claude-profiles profile create <名字>   # 每个 profile 各跑一次，数据不受影响
+claude-profiles profile create <name>   # 每个 profile 各跑一次，数据不受影响
 claude-profiles helper install
 claude-profiles manager install         # 装了管理界面的话
 claude-profiles router install          # 装了路由的话
@@ -151,7 +171,7 @@ claude-profiles router install          # 装了路由的话
 claude-profiles helper uninstall
 claude-profiles router uninstall
 claude-profiles manager uninstall
-claude-profiles profile delete <名字> --with-data    # 每个 profile
+claude-profiles profile delete <name> --with-data    # 每个 profile
 ```
 
 ## 它怎么工作
@@ -177,7 +197,7 @@ Dock 里的包装应用 ──▶ 监护进程 ──▶ Claude 的副本 --user
 
 | 位置 | 内容 |
 |---|---|
-| `~/Library/Application Support/claude-profiles/profiles/<名字>/` | 这个 profile 的数据目录和设置 |
+| `~/Library/Application Support/claude-profiles/profiles/<name>/` | 这个 profile 的数据目录和设置 |
 | `~/Library/Application Support/claude-profiles/Copies.noindex/` | 各 profile 的 Claude 副本 |
 | `~/Library/Application Support/claude-profiles/logs/` | 各 profile 的日志；另有 `alerts.log`、`helper.log`、`router.log` |
 | `~/Applications/Claude Profiles/` | 包装应用和路由应用 |
@@ -224,14 +244,18 @@ personal and a work account — and run them side by side instead of signing out
 dependency-light multi-account launcher and profile switcher written in Rust.
 
 **Unofficial; not affiliated with Anthropic.** It never modifies the Claude app: it launches copies of it with a
-separate `--user-data-dir` per profile. The manager window and the menu bar menu are in English; the
-command-line interface and its messages are in Chinese.
+separate `--user-data-dir` per profile. The manager window, the menu bar panel, the command-line
+output and the logs are all in English.
 
 ### Features
 
 - **Isolated accounts** – every profile has its own data directory, so sign-ins never mix.
 - **One Dock icon per profile** – a tiny wrapper app you drag into the Dock; clicking it starts the profile or brings it to the front.
-- **A manager window** – see every profile, create, open, recolour and delete with a click (`claude-profiles manager install`).
+- **A manager window** – see every profile, create, open, quit, recolour and delete with a click (`claude-profiles manager install`).
+  It also shows each profile's 5-hour and weekly usage (read from Claude's own local file, no network), its size on disk and when it was created.
+- **A global shortcut per profile** – record a key combination in the manager (or `profile set <name> shortcut ctrl+opt+1`)
+  and press it anywhere to bring that profile's Claude to the front. No privacy permission needed.
+- **Menu bar badge** – click it to open the manager on that profile; right-click for a small panel with the border and label switches, Bring to Front and Quit.
 - **Tell windows apart** – a coloured window border, a name tag on the border and a menu bar badge per profile (each can be turned off).
 - **No wrong-account launches** – after start-up it verifies that Claude really uses the profile's data directory;
   an optional background helper stops copies that were started without the argument (e.g. restored at login) and reopens them correctly.
@@ -254,8 +278,18 @@ claude-profiles helper install           # recommended: background helper
 claude-profiles router install           # optional: claude:// link routing
 ```
 
+When updating, delete the old binaries before copying the new ones (`rm ~/.local/bin/claude-profiles ~/.local/bin/claude-profiles-ui`):
+overwriting a binary in place invalidates its ad-hoc signature and macOS kills it on launch.
+
 Requires macOS 12 or later, Claude Desktop in `/Applications/Claude.app`, and Rust 1.89+ to build.
 See the command table above for everything else (`profile list | show | set | delete`, `plan`, `check`).
+
+### Keyboard and accessibility
+
+- Manager window: `↑` `↓` change the selected profile, `↩` opens it, `⌘N` new profile, `⌘O` open, `⇧⌘R` show the data folder in Finder, `⌘⌫` delete. With Keyboard Navigation on, `Tab` reaches every row, swatch, switch and button, and `Space` presses it. The list scrolls when there are many profiles.
+- Menu bar panel: `↑` `↓` move between rows, `↩` or `Space` presses the row, `Esc` closes the panel.
+- Every clickable thing is a real button, so VoiceOver reads what it is and whether it is on; the drawn text (version, data folder, notices) is exposed to accessibility too.
+- Follows System Settings › Accessibility › Display: **Reduce Transparency** makes the surfaces opaque (the Translucency slider is disabled), **Increase Contrast** strengthens hairlines and secondary text, **Reduce Motion** turns off the fades and slides.
 
 ### Good to know
 

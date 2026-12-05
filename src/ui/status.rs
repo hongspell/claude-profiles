@@ -5,6 +5,9 @@
 //! 原版已经是新版本、边框因为窗口太多被停用）；把它的 Claude 切到前台；边框和名字标签的开关。
 //! 面板里的字都是英文；它有多透明跟着管理窗口里调的那个设置走。
 //!
+//! 面板里能点的三行是真的按钮：鼠标停上去、键盘的上下键走到它，它就亮；回车或空格等于点它，Esc 收起面板；
+//! 读屏的人听得到每一行和上面的字。面板出来和收起各有一小段淡入淡出（系统开了“减少动态效果”就没有）。
+//!
 //! 这里只管“画成什么样、点了什么”。面板里该写什么由叠加层现算了交过来（[`Content`]），
 //! 点了哪一项也只是告诉它（[`Choice`]）。面板窗口只建一个，之后只是摆出来和收起来。
 
@@ -17,19 +20,18 @@ use std::time::{Duration, Instant};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject};
-use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
-};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBezierPath, NSColor, NSEvent, NSEventMask, NSImage, NSPanel,
-    NSPopUpMenuWindowLevel, NSResponder, NSStatusBar, NSStatusItem, NSTrackingArea,
-    NSTrackingAreaOptions, NSVariableStatusItemLength, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSBezierPath, NSButton, NSColor, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSImage, NSPanel, NSPopUpMenuWindowLevel, NSResponder,
+    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
-use super::theme::{self, Theme, Weight, rect};
+use super::glow::{GlowButton, Kind};
+use super::theme::{self, Access, Theme, Tween, Weight, rect};
 use crate::look::Color;
 
 /// 徽标那张图的边长。
@@ -48,6 +50,16 @@ const ROW: f64 = 34.0;
 const GAP: f64 = 9.0;
 /// 面板离菜单栏多远。
 const DROP: f64 = 6.0;
+/// 面板淡入、淡出各用多久，过渡的时候多久画一帧。
+const FADE_SECS: f64 = 0.12;
+const FRAME_SECS: f64 = 1.0 / 60.0;
+/// 键盘上的几个键。
+const KEY_RETURN: u16 = 36;
+const KEY_TAB: u16 = 48;
+const KEY_ESCAPE: u16 = 53;
+const KEY_ENTER: u16 = 76;
+const KEY_DOWN: u16 = 125;
+const KEY_UP: u16 = 126;
 
 /// 菜单里点了哪一项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +70,10 @@ pub enum Choice {
     Border,
     /// 开关名字标签。
     Label,
+    /// 打开管理窗口，选中这个 profile。
+    Manage,
+    /// 退出这个 profile 的 Claude。
+    Quit,
 }
 
 /// 菜单里该写的东西。
@@ -93,18 +109,23 @@ impl Notice {
     }
 }
 
-/// 面板里能点的三行，从上到下。
-const ROWS: [(Choice, &str); 3] = [
+/// 面板里能点的几行，从上到下。前三行管这个窗口，后两行（隔一道线）是去管理窗口和退出。
+const ROWS: [(Choice, &str); 5] = [
     (Choice::Front, "Bring to Front"),
     (Choice::Border, "Window Border"),
     (Choice::Label, "Name Label"),
+    (Choice::Manage, "Open Claude Profiles…"),
+    (Choice::Quit, "Quit"),
 ];
+/// 第二组从第几行开始。
+const SECOND_GROUP: usize = 3;
 
 /// 第几行（能点的那三行）在面板里的位置。`notices` 是上面有几条提示。
 fn row_rect(notices: usize, row: usize) -> NSRect {
+    let gap = if row >= SECOND_GROUP { GAP } else { 0.0 };
     rect(
         6.0,
-        rows_top(notices) + (row as f64) * ROW,
+        rows_top(notices) + (row as f64) * ROW + gap,
         PANEL_WIDTH - 12.0,
         ROW - 2.0,
     )
@@ -120,18 +141,21 @@ fn rows_top(notices: usize) -> f64 {
 }
 
 fn panel_height(notices: usize) -> f64 {
-    rows_top(notices) + (ROWS.len() as f64) * ROW + 6.0
+    rows_top(notices) + (ROWS.len() as f64) * ROW + GAP + 6.0
 }
 
-/// 点在面板的这个位置算点了第几行。
-fn row_at(notices: usize, at: NSPoint) -> Option<usize> {
-    (0..ROWS.len()).find(|row| {
-        let area = row_rect(notices, *row);
-        at.x >= area.origin.x
-            && at.x < area.origin.x + area.size.width
-            && at.y >= area.origin.y
-            && at.y < area.origin.y + area.size.height
-    })
+/// 键盘的上、下键从当前行（可以没有）走一步，落到哪一行。不能点的行跳过，到头了转回另一头。
+fn next_row(current: Option<usize>, step: isize, usable: [bool; ROWS.len()]) -> Option<usize> {
+    let count = ROWS.len() as isize;
+    // 还没有当前行：往下是第一行，往上是最后一行。
+    let start = match (current, step >= 0) {
+        (Some(row), _) => row as isize,
+        (None, true) => -1,
+        (None, false) => count,
+    };
+    (1..=count)
+        .map(|hop| (start + step.signum() * hop).rem_euclid(count) as usize)
+        .find(|row| usable[*row])
 }
 
 /// 第一行拆成名字和版本两段：交过来的是“名字 · Claude 版本”。
@@ -153,15 +177,18 @@ type Picked = Box<dyn Fn(Choice)>;
 
 struct FaceIvars {
     content: RefCell<Option<Content>>,
-    hover: Cell<Option<usize>>,
     color: Cell<Color>,
     opacity: Cell<f64>,
+    /// 能点的那三行，从上到下。
+    rows: RefCell<Vec<Retained<GlowButton>>>,
     /// 点了哪一项告诉谁。面板先建，知道该告诉谁在后，所以先空着。
     picked: RefCell<Option<Picked>>,
+    /// 按了 Esc：收起面板。也是后来才知道该叫谁。
+    dismiss: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 define_class!(
-    // SAFETY: NSView 可以被子类化；这个类只多了画图和收鼠标的方法，不实现 `Drop`。
+    // SAFETY: NSView 可以被子类化；这个类只多了画图、收键盘和接按钮动作的方法，不实现 `Drop`。
     #[unsafe(super(NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = FaceIvars]
@@ -179,37 +206,31 @@ define_class!(
             true
         }
 
-        // 面板不是当前窗口的时候，第一下点击也要算数。
-        #[unsafe(method(acceptsFirstMouse:))]
-        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+        // 没有哪一行是当前行的时候，键盘焦点就在它身上。
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
             true
         }
 
-        #[unsafe(method(mouseMoved:))]
-        fn mouse_moved(&self, event: &NSEvent) {
-            self.point_at(Some(event));
+        // 当前行不认识的键也会顺着传到这里：上下键换行，回车点它，Esc 收起。别的键不理，也不响。
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            self.key(event.keyCode());
         }
 
-        #[unsafe(method(mouseEntered:))]
-        fn mouse_entered(&self, event: &NSEvent) {
-            self.point_at(Some(event));
-        }
-
-        #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, _event: &NSEvent) {
-            self.point_at(None);
-        }
-
-        #[unsafe(method(mouseUp:))]
-        fn mouse_up(&self, event: &NSEvent) {
-            let Some(row) = self.row_under(event) else {
+        // 某一行被点了（鼠标、空格、读屏的“按下”都走这里）。是第几行记在它的 tag 里。
+        #[unsafe(method(pick:))]
+        fn pick(&self, sender: Option<&AnyObject>) {
+            let row = sender
+                .and_then(|sender| sender.downcast_ref::<NSButton>())
+                .and_then(|button| usize::try_from(button.tag()).ok());
+            let Some((choice, _)) = row.and_then(|row| ROWS.get(row)) else {
                 return;
             };
-            let choice = ROWS[row].0;
             // 先把回调拿出来再调：它会回头来收面板、改内容。
             let picked = self.ivars().picked.borrow_mut().take();
             if let Some(picked) = picked {
-                picked(choice);
+                picked(*choice);
                 let mut slot = self.ivars().picked.borrow_mut();
                 if slot.is_none() {
                     *slot = Some(picked);
@@ -223,30 +244,35 @@ impl Face {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(FaceIvars {
             content: RefCell::new(None),
-            hover: Cell::new(None),
             color: Cell::new(theme::ACCENT),
             opacity: Cell::new(theme::DEFAULT_OPACITY),
+            rows: RefCell::new(Vec::new()),
             picked: RefCell::new(None),
+            dismiss: RefCell::new(None),
         });
         let frame = rect(0.0, 0.0, PANEL_WIDTH, panel_height(0));
         // SAFETY: `initWithFrame:` 是 NSView 的指定初始化方法，参数是一个 NSRect。
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
-        let options = NSTrackingAreaOptions::MouseEnteredAndExited
-            | NSTrackingAreaOptions::MouseMoved
-            | NSTrackingAreaOptions::ActiveAlways
-            | NSTrackingAreaOptions::InVisibleRect;
-        let owner: &AnyObject = &this;
-        // SAFETY: 所有者是这个视图自己，它实现了鼠标进出和移动的方法；跟踪区域由视图留着。
-        let area = unsafe {
-            NSTrackingArea::initWithRect_options_owner_userInfo(
-                NSTrackingArea::alloc(),
-                NSRect::ZERO,
-                options,
-                Some(owner),
-                None,
-            )
-        };
-        this.addTrackingArea(&area);
+        let target: &AnyObject = &this;
+        let rows = ROWS
+            .iter()
+            .enumerate()
+            .map(|(row, (choice, title))| {
+                let button = GlowButton::new(
+                    mtm,
+                    title,
+                    Kind::MenuRow,
+                    row_rect(0, row),
+                    target,
+                    sel!(pick:),
+                );
+                button.setTag(row as isize);
+                button.set_toggle(matches!(choice, Choice::Border | Choice::Label));
+                this.addSubview(&button);
+                button
+            })
+            .collect();
+        *this.ivars().rows.borrow_mut() = rows;
         this
     }
 
@@ -258,26 +284,104 @@ impl Face {
             .map_or(0, |content| content.notices.len())
     }
 
-    /// 这一行现在能不能点。
-    fn usable(&self, row: usize) -> bool {
-        row == 0
-            || self
-                .ivars()
-                .content
-                .borrow()
-                .as_ref()
-                .is_some_and(|content| content.borders_allowed)
+    /// 让那三行对上现在的内容：位置（上面有几条提示）、颜色、开关开没开、能不能点。
+    fn sync(&self) {
+        let ivars = self.ivars();
+        let content = ivars.content.borrow();
+        let Some(content) = content.as_ref() else {
+            return;
+        };
+        let notices = content.notices.len();
+        for (row, button) in ivars.rows.borrow().iter().enumerate() {
+            button.place(row_rect(notices, row));
+            button.set_tint(ivars.color.get());
+            let (on, usable) = match ROWS[row].0 {
+                Choice::Front | Choice::Manage => (false, true),
+                Choice::Border => (content.border, content.borders_allowed),
+                Choice::Label => (content.label, content.borders_allowed),
+                Choice::Quit => {
+                    // 写清楚退出的是谁：菜单栏上可能同时有好几个 profile 的图标。
+                    let (name, _) = split_title(&content.title);
+                    button.set_name(&format!("Quit {}", clipped(name, 20)));
+                    (false, true)
+                }
+            };
+            button.set_on(on);
+            if button.isEnabled() != usable {
+                button.setEnabled(usable);
+                NSView::setNeedsDisplay(button, true);
+            }
+        }
+        self.speak(content);
     }
 
-    fn row_under(&self, event: &NSEvent) -> Option<usize> {
-        let at = self.convertPoint_fromView(event.locationInWindow(), None);
-        row_at(self.notices(), at).filter(|row| self.usable(*row))
+    /// 告诉辅助功能面板里有什么：上面画出来的字，加上那三行按钮。
+    fn speak(&self, content: &Content) {
+        let (name, version) = split_title(&content.title);
+        let mut said = vec![(name.to_owned(), rect(60.0, 12.0, PANEL_WIDTH - 76.0, 18.0))];
+        if !version.is_empty() {
+            said.push((
+                version.to_owned(),
+                rect(60.0, 31.0, PANEL_WIDTH - 76.0, 16.0),
+            ));
+        }
+        for (index, notice) in content.notices.iter().enumerate() {
+            said.push((
+                notice.full.clone(),
+                rect(
+                    16.0,
+                    HEADER + (index as f64) * NOTICE,
+                    PANEL_WIDTH - 32.0,
+                    NOTICE,
+                ),
+            ));
+        }
+        super::ax::describe(self, &said, false);
     }
 
-    fn point_at(&self, event: Option<&NSEvent>) {
-        let row = event.and_then(|event| self.row_under(event));
-        if self.ivars().hover.replace(row) != row {
-            self.setNeedsDisplay(true);
+    /// 键盘焦点现在在第几行上（不在行上就是没有）。
+    fn current(&self) -> Option<usize> {
+        self.ivars()
+            .rows
+            .borrow()
+            .iter()
+            .position(|row| row.focused())
+    }
+
+    /// 按了一个键。
+    fn key(&self, code: u16) {
+        let rows = self.ivars().rows.borrow().clone();
+        let step = match code {
+            KEY_DOWN | KEY_TAB => 1,
+            KEY_UP => -1,
+            KEY_RETURN | KEY_ENTER => {
+                if let Some(row) = self.current().and_then(|row| rows.get(row)) {
+                    // SAFETY: 在主线程上，发送者传空是允许的。
+                    unsafe { row.performClick(None) };
+                }
+                return;
+            }
+            KEY_ESCAPE => {
+                // 先拿出来再调：它会回头来收面板。
+                let dismiss = self.ivars().dismiss.borrow_mut().take();
+                if let Some(dismiss) = dismiss {
+                    dismiss();
+                    let mut slot = self.ivars().dismiss.borrow_mut();
+                    if slot.is_none() {
+                        *slot = Some(dismiss);
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        let mut usable = [false; ROWS.len()];
+        for (slot, row) in usable.iter_mut().zip(&rows) {
+            *slot = row.isEnabled();
+        }
+        let next = next_row(self.current(), step, usable).and_then(|row| rows.get(row));
+        if let (Some(next), Some(window)) = (next, self.window()) {
+            window.makeFirstResponder(Some(next));
         }
     }
 
@@ -307,7 +411,7 @@ impl Face {
         edge.stroke();
 
         let (name, version) = split_title(&content.title);
-        theme::orb(rect(16.0, 14.0, 32.0, 32.0), color, name, 0.6, true);
+        theme::avatar(rect(16.0, 14.0, 32.0, 32.0), color, name, true);
         theme::write(
             &clipped(name, 22),
             60.0,
@@ -337,65 +441,44 @@ impl Face {
                 y + 2.0,
                 &theme::font(12.0, Weight::Medium, false),
                 &theme::solid(
-                    theme::shade(theme::WARN, if theme.dark { 0.15 } else { -0.35 }),
+                    theme::shade(
+                        theme::WARN,
+                        match (theme.dark, theme.contrast) {
+                            (true, false) => 0.15,
+                            (true, true) => 0.45,
+                            (false, false) => -0.35,
+                            (false, true) => -0.62,
+                        },
+                    ),
                     1.0,
                 ),
             );
         }
         theme.hairline().setFill();
-        NSBezierPath::fillRect(rect(
-            14.0,
+        for y in [
             rows_top(notices) - GAP / 2.0,
-            PANEL_WIDTH - 28.0,
-            1.0,
-        ));
-
-        for (row, (choice, title)) in ROWS.iter().enumerate() {
-            let area = row_rect(notices, row);
-            let usable = row == 0 || content.borders_allowed;
-            let hover = ivars.hover.get() == Some(row);
-            if hover {
-                // 鼠标停着的那一行：垫一层这个 profile 的颜色，外面一圈柔光。
-                let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, 8.0, 8.0);
-                theme::with_glow(color, 0.45, 9.0, || {
-                    theme::solid(color, if theme.dark { 0.30 } else { 0.22 }).setFill();
-                    path.fill();
-                });
-            }
-            let ink = if usable {
-                theme.text()
-            } else {
-                theme.tertiary()
-            };
-            theme::write(
-                title,
-                area.origin.x + 12.0,
-                area.origin.y + 7.5,
-                &theme::font(13.0, Weight::Medium, false),
-                &ink,
-            );
-            let on = match choice {
-                Choice::Front => None,
-                Choice::Border => Some(content.border),
-                Choice::Label => Some(content.label),
-            };
-            if let Some(on) = on {
-                theme::switch(
-                    rect(
-                        area.origin.x + area.size.width - 42.0,
-                        area.origin.y + 7.0,
-                        30.0,
-                        18.0,
-                    ),
-                    on,
-                    color,
-                    &theme,
-                    usable,
-                );
-            }
+            rows_top(notices) + (SECOND_GROUP as f64) * ROW + GAP / 2.0 - 1.0,
+        ] {
+            NSBezierPath::fillRect(rect(14.0, y, PANEL_WIDTH - 28.0, 1.0));
         }
     }
 }
+
+define_class!(
+    // SAFETY: NSPanel 可以被子类化；这个类只改了“能不能当键盘窗口”的回答，不实现 `Drop`。
+    #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    struct KeyPanel;
+
+    impl KeyPanel {
+        // 没有标题栏的窗口默认收不到键盘；面板要收上下键、回车和 Esc。
+        // 它不激活我们这个进程（不抢别人的前台），只是开着的这一会儿键盘归它，和系统菜单一样。
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            true
+        }
+    }
+);
 
 /// 新系统上菜单栏项画在别的进程里，所以点它的那一下既会作为“别处的点击”报给全局监听，
 /// 又会作为按钮动作送到我们这里，谁先到不一定。两件事隔得比这还近，就当是同一下点击。
@@ -407,8 +490,14 @@ fn recent(at: Option<Instant>) -> bool {
 
 /// 弹出来的那块面板：一个不抢焦点的小窗口，底下是系统的毛玻璃，上面是自己画的内容。
 struct Panel {
-    window: Retained<NSPanel>,
+    window: Retained<KeyPanel>,
     face: Retained<Face>,
+    /// 是不是摆出来了。淡出的那一小会儿窗口还看得见，但已经算收起了。
+    shown: Cell<bool>,
+    /// 面板有多不透明：0 是看不见，1 是完全出来了。
+    alpha: Tween,
+    /// 是不是正在一帧一帧地淡入淡出。
+    fading: Cell<bool>,
     /// 面板开着的时候，盯着“在别处点了一下”的那个监视器。
     watch: RefCell<Option<Retained<AnyObject>>>,
     /// 刚摆出来的时刻、刚被“在别处点了一下”收起来的时刻。见 `SAME_CLICK`。
@@ -421,13 +510,17 @@ struct Panel {
 impl Panel {
     fn new(mtm: MainThreadMarker, root: Option<PathBuf>) -> Rc<Self> {
         let frame = rect(0.0, 0.0, PANEL_WIDTH, panel_height(0));
-        let window = NSPanel::initWithContentRect_styleMask_backing_defer(
-            mtm.alloc(),
-            frame,
-            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-            NSBackingStoreType::Buffered,
-            true,
-        );
+        let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
+        // SAFETY: NSPanel（继承自 NSWindow）的指定初始化方法，四个参数的类型和声明一致。
+        let window: Retained<KeyPanel> = unsafe {
+            msg_send![
+                super(KeyPanel::alloc(mtm).set_ivars(())),
+                initWithContentRect: frame,
+                styleMask: style,
+                backing: NSBackingStoreType::Buffered,
+                defer: true,
+            ]
+        };
         // SAFETY: 窗口由这个结构留着，不要它被关掉时自己释放。
         unsafe { window.setReleasedWhenClosed(false) };
         window.setOpaque(false);
@@ -471,6 +564,9 @@ impl Panel {
         Rc::new(Self {
             window,
             face,
+            shown: Cell::new(false),
+            alpha: Tween::new(0.0, FADE_SECS),
+            fading: Cell::new(false),
             watch: RefCell::new(None),
             opened: Cell::new(None),
             dismissed: Cell::new(None),
@@ -479,11 +575,36 @@ impl Panel {
     }
 
     fn is_open(&self) -> bool {
-        self.window.isVisible()
+        self.shown.get()
+    }
+
+    /// 往完全出来（1）或者看不见（0）过渡；看不见了才真的把窗口拿走。
+    fn fade(self: &Rc<Self>, to: f64) {
+        self.alpha.aim(to, Access::now().still);
+        if !self.fading.replace(true) {
+            self.step();
+        }
+    }
+
+    fn step(self: &Rc<Self>) {
+        self.window.setAlphaValue(self.alpha.value());
+        if self.alpha.moving() {
+            let me = Rc::downgrade(self);
+            let _ = super::after(FRAME_SECS, move || {
+                if let Some(me) = me.upgrade() {
+                    me.step();
+                }
+            });
+            return;
+        }
+        self.fading.set(false);
+        if self.alpha.target() <= 0.0 {
+            self.window.orderOut(None);
+        }
     }
 
     /// 点菜单栏项时该做什么：开着就收；刚被同一下点击收掉的，就别再摆出来。
-    fn wants_open(&self) -> bool {
+    fn wants_open(self: &Rc<Self>) -> bool {
         if self.is_open() {
             self.close();
             return false;
@@ -504,9 +625,13 @@ impl Panel {
         }
         let frame = rect(x, anchor.origin.y - DROP - height, PANEL_WIDTH, height);
         self.window.setFrame_display(frame, true);
-        self.face.ivars().hover.set(None);
         self.face.setNeedsDisplay(true);
         self.window.orderFrontRegardless();
+        // 键盘归它；刚出来的时候没有哪一行是当前行，按上下键才有。
+        self.window.makeKeyWindow();
+        self.window.makeFirstResponder(Some(&self.face));
+        self.shown.set(true);
+        self.fade(1.0);
         self.opened.set(Some(Instant::now()));
 
         // 在别处（别的应用、桌面、别人的菜单栏项）点了一下：收起来，和菜单一样。
@@ -530,12 +655,14 @@ impl Panel {
         }
     }
 
-    fn close(&self) {
+    fn close(self: &Rc<Self>) {
         if let Some(watch) = self.watch.borrow_mut().take() {
             // SAFETY: 这是 `addGlobalMonitor…` 刚才给的那个对象，只摘一次。
             unsafe { NSEvent::removeMonitor(&watch) };
         }
-        self.window.orderOut(None);
+        if self.shown.replace(false) {
+            self.fade(0.0);
+        }
     }
 }
 
@@ -574,7 +701,7 @@ fn badge(letter: &str, color: Color, attention: bool) -> Retained<NSImage> {
         // 图可能被放大着画（探测用），所以尺寸都按这张图现在的大小算。
         let unit = area.size.width / BADGE;
         let inset = (BADGE - DISC) / 2.0 * unit;
-        theme::orb(
+        theme::avatar(
             rect(
                 area.origin.x + inset,
                 area.origin.y + inset,
@@ -583,7 +710,6 @@ fn badge(letter: &str, color: Color, attention: bool) -> Retained<NSImage> {
             ),
             color,
             &letter,
-            0.0,
             false,
         );
         if attention {
@@ -641,15 +767,8 @@ pub fn sample_sheet(
         .TIFFRepresentation()
 }
 
-/// 不弹出来，把面板画成一张 PNG。探测用。
-pub fn render_panel(
-    mtm: MainThreadMarker,
-    dark: bool,
-    out: &std::path::Path,
-) -> Result<(), String> {
-    use objc2_app_kit::{
-        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    };
+/// 探测用：一块不摆出来的面板，里面是做样子的内容。
+fn sample_panel(mtm: MainThreadMarker) -> Rc<Panel> {
     let panel = Panel::new(mtm, None);
     let content = Content {
         title: "work · Claude 18.19841.1".to_owned(),
@@ -666,8 +785,30 @@ pub fn render_panel(
         .setFrame_display(rect(0.0, 0.0, PANEL_WIDTH, height), false);
     let face = &panel.face;
     face.ivars().color.set(crate::look::PALETTE[1].1);
-    face.ivars().hover.set(Some(0));
     *face.ivars().content.borrow_mut() = Some(content);
+    face.sync();
+    panel
+}
+
+/// 不弹出来，列出面板交给辅助功能的东西（读屏的人听得到什么、各在哪）。探测用。
+pub fn spoken_tree(mtm: MainThreadMarker) -> Vec<String> {
+    super::ax::tree(&sample_panel(mtm).window)
+}
+
+/// 不弹出来，把面板画成一张 PNG。探测用。
+pub fn render_panel(
+    mtm: MainThreadMarker,
+    dark: bool,
+    out: &std::path::Path,
+) -> Result<(), String> {
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    };
+    let panel = sample_panel(mtm);
+    let face = &panel.face;
+    if let Some(row) = face.ivars().rows.borrow().first() {
+        row.light();
+    }
     // SAFETY: AppKit 导出的两个常量，进程存续期间一直有效。
     let name = unsafe {
         if dark {
@@ -676,7 +817,7 @@ pub fn render_panel(
             NSAppearanceNameAqua
         }
     };
-    let appearance = NSAppearance::appearanceNamed(name).ok_or("没有这个外观")?;
+    let appearance = NSAppearance::appearanceNamed(name).ok_or("no such appearance")?;
     panel.window.setAppearance(Some(&appearance));
     super::write_png(face, if dark { 0.30 } else { 0.80 }, out)
 }
@@ -693,7 +834,8 @@ pub struct Status {
 }
 
 impl Status {
-    /// 在菜单栏放一项。`opening` 在面板每次要打开之前被调一次，`chosen` 在点了某一项之后被调。
+    /// 在菜单栏放一项。左键点它调 `clicked`（去管理窗口）；它说没处理（返回假），或者是右键、按着 Control 点的，
+    /// 就弹出面板。`opening` 在面板每次要打开之前被调一次，`chosen` 在点了面板里某一项之后被调。
     ///
     /// `key` 用来让系统分开记每个 profile 的这一项被拖到了菜单栏的哪里。
     /// `root` 是我们的根目录：面板有多透明记在它下面；没有就用默认的。
@@ -702,6 +844,7 @@ impl Status {
         letter: String,
         key: &str,
         root: Option<PathBuf>,
+        clicked: impl Fn() -> bool + 'static,
         opening: impl Fn() + 'static,
         chosen: impl Fn(Choice) + 'static,
     ) -> Self {
@@ -716,6 +859,12 @@ impl Status {
             }
             chosen(choice);
         }));
+        let escaping = Rc::downgrade(&panel);
+        *panel.face.ivars().dismiss.borrow_mut() = Some(Box::new(move || {
+            if let Some(panel) = escaping.upgrade() {
+                panel.close();
+            }
+        }));
 
         let button = item.button(mtm);
         let toggled = Rc::downgrade(&panel);
@@ -726,6 +875,24 @@ impl Status {
                 let Some(panel) = toggled.upgrade() else {
                     return;
                 };
+                // 右键，或者按着 Control 的左键：要的是面板。
+                let secondary = NSApplication::sharedApplication(mtm)
+                    .currentEvent()
+                    .is_some_and(|event| {
+                        event.r#type() == NSEventType::RightMouseUp
+                            || event
+                                .modifierFlags()
+                                .contains(NSEventModifierFlags::Control)
+                    });
+                if !secondary {
+                    // 普通的左键：面板开着就先收掉，然后去管理窗口。
+                    if panel.is_open() {
+                        panel.close();
+                    }
+                    if clicked() {
+                        return;
+                    }
+                }
                 if !panel.wants_open() {
                     return;
                 }
@@ -745,6 +912,11 @@ impl Status {
                 button.setTarget(Some(target));
                 button.setAction(Some(sel!(toggle:)));
             }
+            // 左键、右键松开都算点了它。
+            button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
+            button.setToolTip(Some(&NSString::from_str(
+                "Click to open Claude Profiles. Right-click for this profile's quick settings.",
+            )));
         }
         Self {
             mtm,
@@ -768,6 +940,7 @@ impl Status {
     /// 徽标用什么颜色、要不要“有事要看”的红点。面板里的光和开关也跟着这个颜色走。
     pub fn badge(&self, color: Color, attention: bool) {
         self.panel.face.ivars().color.set(color);
+        self.panel.face.sync();
         if self.drawn.replace(Some((color, attention))) == Some((color, attention)) {
             return;
         }
@@ -797,6 +970,7 @@ impl Status {
         );
         let resized = face.notices() != content.notices.len();
         *face.ivars().content.borrow_mut() = Some(content.clone());
+        face.sync();
         face.setNeedsDisplay(true);
         // 开着的时候提示的条数变了：收起来，下次打开就是新的高度。
         if resized && self.panel.is_open() {
@@ -821,18 +995,32 @@ mod tests {
     }
 
     #[test]
-    fn a_click_lands_on_the_row_under_it() {
-        let at = |y: f64| NSPoint::new(40.0, y);
-        assert_eq!(row_at(0, at(rows_top(0) + 4.0)), Some(0));
-        assert_eq!(row_at(0, at(rows_top(0) + ROW + 4.0)), Some(1));
-        assert_eq!(row_at(0, at(rows_top(0) + 2.0 * ROW + 4.0)), Some(2));
-        // 头上那一段和最底下的留白都点不着东西。
-        assert_eq!(row_at(0, at(20.0)), None);
-        assert_eq!(row_at(0, at(panel_height(0) - 1.0)), None);
-        // 有提示的时候，那三行整体往下挪。
-        assert_eq!(row_at(2, at(rows_top(0) + 4.0)), None);
-        assert_eq!(row_at(2, at(rows_top(2) + 4.0)), Some(0));
+    fn the_rows_move_down_when_there_are_notices() {
+        assert_eq!(row_rect(0, 1).origin.y - row_rect(0, 0).origin.y, ROW);
+        assert!(row_rect(2, 0).origin.y > row_rect(0, 0).origin.y);
         assert!(panel_height(2) > panel_height(0));
+        // 最后一行整个在面板里面。
+        let last = row_rect(0, ROWS.len() - 1);
+        assert!(last.origin.y + last.size.height < panel_height(0));
+        // 第二组和第一组之间多隔一段。
+        let before = row_rect(0, SECOND_GROUP - 1);
+        assert!(row_rect(0, SECOND_GROUP).origin.y - before.origin.y > ROW);
+    }
+
+    #[test]
+    fn the_arrow_keys_walk_the_rows_and_wrap() {
+        let all = [true; ROWS.len()];
+        let last = ROWS.len() - 1;
+        assert_eq!(next_row(None, 1, all), Some(0));
+        assert_eq!(next_row(None, -1, all), Some(last));
+        assert_eq!(next_row(Some(0), 1, all), Some(1));
+        assert_eq!(next_row(Some(last), 1, all), Some(0));
+        assert_eq!(next_row(Some(0), -1, all), Some(last));
+        // 边框被停用的时候那两个开关点不了：上下键跳过它们。
+        let no_borders = [true, false, false, true, true];
+        assert_eq!(next_row(Some(0), 1, no_borders), Some(3));
+        assert_eq!(next_row(Some(3), -1, no_borders), Some(0));
+        assert_eq!(next_row(None, 1, [false; ROWS.len()]), None);
     }
 
     #[test]

@@ -46,12 +46,13 @@ pub fn names(places: &Places) -> Vec<String> {
 
 /// 生成（或重新生成）一个 profile 的包装应用：先在旁边建好、签好名，再整个换上去。
 pub fn create(places: &Places, profile: &Profile) -> Result<PathBuf, String> {
-    let launcher = std::env::current_exe().map_err(|e| format!("取不到自己的路径：{e}"))?;
+    let launcher =
+        std::env::current_exe().map_err(|e| format!("Can't find this program's own path: {e}"))?;
     let target = path(places, profile);
     let staging = places.apps.join(format!(".{}.new.app", profile.name()));
     std::fs::create_dir_all(&places.apps)
-        .map_err(|e| format!("建不了 {}：{e}", places.apps.display()))?;
-    tools::remove_tree(&staging).map_err(|e| format!("清不掉 {}：{e}", staging.display()))?;
+        .map_err(|e| format!("Can't create {}: {e}", places.apps.display()))?;
+    tools::remove_tree(&staging).map_err(|e| format!("Can't clear {}: {e}", staging.display()))?;
     if let Err(e) = build(&staging, &launcher, places, profile) {
         let _ = tools::remove_tree(&staging);
         return Err(e);
@@ -59,7 +60,7 @@ pub fn create(places: &Places, profile: &Profile) -> Result<PathBuf, String> {
     let swapped = tools::remove_tree(&target).and_then(|()| std::fs::rename(&staging, &target));
     if let Err(e) = swapped {
         let _ = tools::remove_tree(&staging);
-        return Err(format!("放不到 {}：{e}", target.display()));
+        return Err(format!("Can't move it to {}: {e}", target.display()));
     }
     // 登记失败不致命：照样能从 Finder 和 Dock 打开，只是系统可能晚一点才认识它。
     let _ = tools::register(&target);
@@ -79,28 +80,30 @@ fn build(dir: &Path, launcher: &Path, places: &Places, profile: &Profile) -> Res
     let contents = dir.join("Contents");
     let macos = contents.join("MacOS");
     let resources = contents.join("Resources");
-    let failed = |what: &str, e: std::io::Error| format!("生成包装应用时{what}：{e}");
-    std::fs::create_dir_all(&macos).map_err(|e| failed("建不了目录", e))?;
-    std::fs::create_dir_all(&resources).map_err(|e| failed("建不了目录", e))?;
+    let failed =
+        |what: &str, e: std::io::Error| format!("Can't build the wrapper app ({what}): {e}");
+    std::fs::create_dir_all(&macos).map_err(|e| failed("creating a folder", e))?;
+    std::fs::create_dir_all(&resources).map_err(|e| failed("creating a folder", e))?;
     // 把我们自己复制进去。APFS 上是克隆，不多占磁盘。
-    std::fs::copy(launcher, macos.join(LAUNCHER)).map_err(|e| failed("复制不了主程序", e))?;
+    std::fs::copy(launcher, macos.join(LAUNCHER))
+        .map_err(|e| failed("copying the main program", e))?;
     // 界面程序跟着放进来：启动没成时弹提示框、监护进程起界面进程，找的都是“旁边的那一份”。
     // 找不到它不拦着建包装应用，只是没有界面；`profile create` 会说出来。
     let ui = launcher.with_file_name(tools::UI_PROGRAM);
     if ui.is_file() {
         std::fs::copy(&ui, macos.join(tools::UI_PROGRAM))
-            .map_err(|e| failed("复制不了界面程序", e))?;
+            .map_err(|e| failed("copying the UI program", e))?;
     }
     // 借用原版的图标，这样 Dock 里的包装应用和运行中的副本长得一样。借不到就用系统默认图标。
     let has_icon = bundle::icon_file(&places.original)
         .is_some_and(|icon| std::fs::copy(icon, resources.join(ICON)).is_ok());
     std::fs::write(resources.join(CONF), conf_text(places, profile.name())?)
-        .map_err(|e| failed("写不了配置", e))?;
+        .map_err(|e| failed("writing the config", e))?;
     std::fs::write(
         contents.join("Info.plist"),
         info_plist(profile.name(), has_icon),
     )
-    .map_err(|e| failed("写不了 Info.plist", e))?;
+    .map_err(|e| failed("writing Info.plist", e))?;
     tools::sign_ad_hoc(dir)
 }
 
@@ -123,9 +126,9 @@ pub fn read_conf(launcher: &Path) -> Result<Conf, String> {
         .parent()
         .and_then(Path::parent)
         .map(|contents| contents.join("Resources").join(CONF))
-        .ok_or_else(|| format!("{} 不在应用包里", launcher.display()))?;
-    let text =
-        std::fs::read_to_string(&conf).map_err(|e| format!("读不了 {}：{e}", conf.display()))?;
+        .ok_or_else(|| format!("{} is not inside an app bundle", launcher.display()))?;
+    let text = std::fs::read_to_string(&conf)
+        .map_err(|e| format!("Can't read {}: {e}", conf.display()))?;
     parse_conf(&text)
 }
 
@@ -138,9 +141,15 @@ fn conf_text(places: &Places, name: &str) -> Result<String, String> {
     ];
     let mut text = String::new();
     for (key, value) in fields {
-        let value = value.ok_or_else(|| format!("{key} 的路径不是合法的 UTF-8，写不进包装应用"))?;
+        let value = value.ok_or_else(|| {
+            format!(
+                "The path of {key} is not valid UTF-8 and can't be written into the wrapper app"
+            )
+        })?;
         if value.contains('\n') {
-            return Err(format!("{key} 里有换行，写不进包装应用"));
+            return Err(format!(
+                "{key} contains a line break and can't be written into the wrapper app"
+            ));
         }
         let _ = writeln!(text, "{key}={value}");
     }
@@ -151,7 +160,7 @@ fn parse_conf(text: &str) -> Result<Conf, String> {
     let get = |key: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-            .ok_or_else(|| format!("包装应用里的配置缺少 {key}"))
+            .ok_or_else(|| format!("The wrapper app's config is missing {key}"))
     };
     Ok(Conf {
         name: get("name")?.to_owned(),

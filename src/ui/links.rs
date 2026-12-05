@@ -86,7 +86,7 @@ pub fn candidates_for(scheme: &str) -> Vec<PathBuf> {
 pub fn set_handler(app: &Path, scheme: &str, limit: Duration) -> Result<(), String> {
     let path = app
         .to_str()
-        .ok_or_else(|| format!("{} 不是合法的 UTF-8", app.display()))?;
+        .ok_or_else(|| format!("{} is not valid UTF-8", app.display()))?;
     let url = NSURL::fileURLWithPath(&NSString::from_str(path));
     let (tell, told) = mpsc::channel::<Option<String>>();
     let done = RcBlock::new(move |error: *mut NSError| {
@@ -103,6 +103,9 @@ pub fn set_handler(app: &Path, scheme: &str, limit: Duration) -> Result<(), Stri
     match told.recv_timeout(limit) {
         Ok(None) => Ok(()),
         Ok(Some(why)) => Err(why),
-        Err(_) => Err(format!("等了 {} 秒系统没有答复", limit.as_secs())),
+        Err(_) => Err(format!(
+            "The system did not answer within {} seconds",
+            limit.as_secs()
+        )),
     }
 }

@@ -93,9 +93,9 @@ impl Bundle {
 impl fmt::Display for Bundle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Missing => write!(f, "不存在"),
-            Self::Unreadable => write!(f, "存在，但读不出版本号"),
-            Self::Present(version) => write!(f, "版本 {version}"),
+            Self::Missing => write!(f, "missing"),
+            Self::Unreadable => write!(f, "present, but its version can't be read"),
+            Self::Present(version) => write!(f, "version {version}"),
         }
     }
 }

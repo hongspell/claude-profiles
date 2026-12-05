@@ -30,9 +30,10 @@ pub fn handler(scheme: &str) -> Result<Option<PathBuf>, String> {
 pub fn claim(scheme: &str, app: &Path) -> Result<Claimed, String> {
     let app = app
         .to_str()
-        .ok_or_else(|| format!("{} 不是合法的 UTF-8", app.display()))?;
+        .ok_or_else(|| format!("{} is not valid UTF-8", app.display()))?;
     let answer = ask(&["links", "claim", scheme, app])?;
-    parse_claim(&answer).ok_or_else(|| format!("界面程序的回答看不懂：{answer:?}"))
+    parse_claim(&answer)
+        .ok_or_else(|| format!("Can't make sense of the UI program's answer: {answer:?}"))
 }
 
 fn parse_handler(answer: &str) -> Option<PathBuf> {
@@ -61,7 +62,7 @@ fn ask(args: &[&str]) -> Result<String, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("起不了 {}：{e}", program.display()))?;
+        .map_err(|e| format!("Can't start {}: {e}", program.display()))?;
     let begun = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -70,9 +71,12 @@ fn ask(args: &[&str]) -> Result<String, String> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("等了 {} 秒界面程序没有答复", LIMIT.as_secs()));
+                return Err(format!(
+                    "The UI program did not answer within {} seconds",
+                    LIMIT.as_secs()
+                ));
             }
-            Err(e) => return Err(format!("等不了界面程序：{e}")),
+            Err(e) => return Err(format!("Can't wait for the UI program: {e}")),
         }
     };
     // 输出只有一两行，远小于管道的容量，等它退出之后再读不会卡住。

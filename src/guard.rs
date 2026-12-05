@@ -108,10 +108,12 @@ impl Started {
 impl fmt::Display for Started {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Activated { pid } => write!(f, "已在运行（pid {pid}），已切到前台"),
+            Self::Activated { pid } => {
+                write!(f, "Already running (pid {pid}); brought to the front")
+            }
             Self::Adopted { pid } => write!(
                 f,
-                "已在运行（pid {pid}）但没有监护进程，已切到前台并接过监护"
+                "Already running (pid {pid}) without a guard; brought to the front and now guarded"
             ),
             Self::Launched {
                 pid,
@@ -120,7 +122,7 @@ impl fmt::Display for Started {
                 confirmed,
             } => write!(
                 f,
-                "已启动（pid {pid}，副本{version}）；进程出现用时 {} ms，确认数据目录生效用时 {} ms",
+                "Started (pid {pid}, copy {version}); process appeared in {} ms, data folder confirmed in {} ms",
                 appeared.as_millis(),
                 confirmed.as_millis()
             ),
@@ -161,47 +163,53 @@ pub enum Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadName(e) => write!(f, "名字不能用：{e}"),
-            Self::ProfileDir(e) => write!(f, "建不了这个 profile 的目录：{e}"),
-            Self::Lock(e) => write!(f, "拿不了这个 profile 的锁：{e}"),
+            Self::BadName(e) => write!(f, "The name can't be used: {e}"),
+            Self::ProfileDir(e) => write!(f, "Can't create this profile's folder: {e}"),
+            Self::Lock(e) => write!(f, "Can't take this profile's lock: {e}"),
             Self::Busy(limit) => write!(
                 f,
-                "另一次启动占着这个 profile，等了 {} 秒 Claude 也没出现",
+                "Another launch is holding this profile, and Claude did not appear within {} seconds",
                 limit.as_secs()
             ),
             Self::Refused(why) => write!(f, "{why}"),
-            Self::Clone(e) => write!(f, "克隆副本失败，也没有能用的旧副本：{e}"),
+            Self::Clone(e) => write!(
+                f,
+                "Cloning the copy failed, and there is no usable older copy: {e}"
+            ),
             Self::DataDirInsideDefault(dir) => write!(
                 f,
-                "数据目录不能放在 Claude 的默认数据目录（{}）里面",
+                "The data folder can't be inside Claude's default data folder ({})",
                 dir.display()
             ),
-            Self::Policy(e) => write!(f, "写不了关闭自更新的配置，所以不启动：{e}"),
-            Self::DataDir(e) => write!(f, "建不了数据目录：{e}"),
-            Self::Open(why) => write!(f, "启动不了副本：{why}"),
-            Self::Activate(why) => write!(f, "它在运行，但切不到前台：{why}"),
+            Self::Policy(e) => write!(
+                f,
+                "Can't write the policy that blocks auto-update, so not starting: {e}"
+            ),
+            Self::DataDir(e) => write!(f, "Can't create the data folder: {e}"),
+            Self::Open(why) => write!(f, "Can't start the copy: {why}"),
+            Self::Activate(why) => write!(f, "It is running, but switching to it failed: {why}"),
             Self::NeverAppeared(limit) => write!(
                 f,
-                "请求启动后 {} 秒内没有出现带着我们数据目录参数的 Claude 主进程",
+                "No Claude main process carrying our data folder argument appeared within {} seconds of the launch request",
                 limit.as_secs()
             ),
             Self::ArgsDropped(pid) => write!(
                 f,
-                "Claude 起来了（pid {pid}），命令行里却没有 --user-data-dir；已结束它"
+                "Claude came up (pid {pid}) without --user-data-dir on its command line; ended it"
             ),
-            Self::ExitedEarly => write!(f, "Claude 还没确认数据目录生效就退出了"),
+            Self::ExitedEarly => write!(f, "Claude exited before the data folder was confirmed"),
             Self::WrongDataDir(path) => write!(
                 f,
-                "这个版本的 Claude 不再接受 --user-data-dir：它开着默认数据目录里的 {}；已结束它",
+                "This version of Claude no longer accepts --user-data-dir: it has {} open in the default data folder; ended it",
                 path.display()
             ),
             Self::Unsettled => write!(
                 f,
-                "同一数据目录下的 Claude 一连 {ROUNDS} 次都在我们去激活它的时候退出，先不启动"
+                "Claude on this data folder exited {ROUNDS} times in a row just as we went to activate it; not starting for now"
             ),
             Self::Unconfirmed(limit) => write!(
                 f,
-                "启动后 {} 秒内没有看到 Claude 打开数据目录里的文件，不能确认 --user-data-dir 生效；已结束它",
+                "Claude did not open any file in the data folder within {} seconds of starting, so --user-data-dir can't be confirmed; ended it",
                 limit.as_secs()
             ),
         }
@@ -225,7 +233,7 @@ pub fn run(
     };
     match &result {
         Ok(started) => log.line(started),
-        Err(failure) => log.line(format_args!("没有启动：{failure}")),
+        Err(failure) => log.line(format_args!("Did not start: {failure}")),
     }
     announce(&result);
     if let (Ok(started), Some(lock)) = (&result, lock) {
@@ -257,7 +265,7 @@ pub fn run(
         audit::announce(places, name, &fresh, &log);
         // 锁一直拿到这里：Claude 活着的时候，别的监护进程拿不到锁，只会去激活它。
         drop(lock);
-        log.line(format_args!("Claude（pid {last}）已退出，监护结束"));
+        log.line(format_args!("Claude (pid {last}) exited; guard finished"));
     }
     result.is_ok()
 }
@@ -309,7 +317,9 @@ fn begin(
             }
             // 它偏偏在这一刻退出了（常见的是刚退出又马上点开）。上面那次 open 可能落空，
             // 也可能已经带着参数起了一个新的：等那边放开锁，拿到锁之后重新看现状再决定。
-            log.line(format_args!("pid {pid} 正好退出了，等锁放开后重新来"));
+            log.line(format_args!(
+                "pid {pid} exited just now; starting over once the lock is released"
+            ));
             wait_for_lock = true;
         }
         if begun.elapsed() >= BUSY_LIMIT {
@@ -335,7 +345,7 @@ fn guarded(
         let seen = launch::observe(profile, &places.original);
         let decision = launch::decide(&seen);
         log.line(format_args!(
-            "副本{}，原版{}：{decision}",
+            "Copy {}, original {}: {decision}",
             seen.copy, seen.original
         ));
         match decision {
@@ -358,13 +368,13 @@ fn guarded(
                     }
                 }
                 // 它正好退出了：现状变了，重新看一遍再决定。
-                log.line(format_args!("pid {pid} 正好退出了，重新看现状"));
+                log.line(format_args!("pid {pid} exited just now; looking again"));
             }
             Decision::Refuse(why) => return Err(Failure::Refused(why)),
             Decision::Launch => {
                 if let Some(version) = audit::adopt_baseline(profile) {
                     log.line(format_args!(
-                        "这个副本没有克隆记录，把现在的版本 {version} 记作基准"
+                        "This copy has no clone record; taking its current version {version} as the baseline"
                     ));
                 }
                 return start(profile, settings, log);
@@ -384,11 +394,11 @@ fn reclone(places: &Places, profile: &Profile, log: &Log) -> Result<(), Failure>
     match copy::refresh(&places.original, &copy, &tools::verify_signature) {
         Ok(version) => {
             log.line(format_args!(
-                "已从原版克隆副本，版本 {version}，用时 {} ms",
+                "Cloned the copy from the original, version {version}, in {} ms",
                 begun.elapsed().as_millis()
             ));
             if let Err(e) = audit::record_clone(profile, &version) {
-                log.line(format_args!("记不下克隆的版本：{e}"));
+                log.line(format_args!("Can't record the cloned version: {e}"));
             }
             Ok(())
         }
@@ -396,7 +406,7 @@ fn reclone(places: &Places, profile: &Profile, log: &Log) -> Result<(), Failure>
         Err(e) => match Bundle::read(&copy) {
             Bundle::Present(version) => {
                 log.line(format_args!(
-                    "重新克隆没有成功（{e}），这次仍用现有副本（版本 {version}）"
+                    "Cloning again failed ({e}); using the existing copy this time (version {version})"
                 ));
                 Ok(())
             }
@@ -416,7 +426,7 @@ fn start(profile: &Profile, settings: &Settings, log: &Log) -> Result<Started, F
     }
     // 副本不许自更新。保证不了这一点就不启动。
     if policy::ensure(&profile.policy_dir()).map_err(Failure::Policy)? == Ensured::Written {
-        log.line("关闭自更新的配置缺失或被改过，已重写");
+        log.line("The policy that blocks auto-update was missing or changed; rewrote it");
     }
     tools::private_dir(&data_dir).map_err(Failure::DataDir)?;
 
@@ -458,7 +468,7 @@ fn appear(copy: &Path, data_dir: &Path, since: u64, log: &Log) -> Result<i32, Fa
             .find(|claude| lost_its_arguments(claude, since))
         {
             log.line(format_args!(
-                "pid {} 从副本起来了，命令行却没带数据目录，结束它",
+                "pid {} came up from the copy without the data folder on its command line; ending it",
                 claude.pid
             ));
             stop(claude.pid, TERM_GRACE, log);
@@ -520,7 +530,7 @@ fn confirm(
             Some(Verdict::Confirmed(path)) => {
                 let took = requested.elapsed();
                 log.line(format_args!(
-                    "pid {pid} 开着 {}：数据目录生效，用时 {} ms",
+                    "pid {pid} has {} open: data folder confirmed in {} ms",
                     path.display(),
                     took.as_millis()
                 ));
@@ -530,7 +540,7 @@ fn confirm(
                 strikes += 1;
                 if strikes >= WRONG_DIR_STRIKES {
                     log.line(format_args!(
-                        "pid {pid} 开着默认数据目录里的 {}，结束它",
+                        "pid {pid} has {} open in the default data folder; ending it",
                         path.display()
                     ));
                     stop(pid, TERM_GRACE, log);
@@ -544,7 +554,7 @@ fn confirm(
         }
         if begun.elapsed() >= settings.confirm_limit {
             log.line(format_args!(
-                "pid {pid} 在时限内没有打开数据目录里的文件，结束它"
+                "pid {pid} did not open any file in the data folder in time; ending it"
             ));
             stop(pid, TERM_GRACE, log);
             return Err(Failure::Unconfirmed(settings.confirm_limit));
@@ -561,7 +571,7 @@ fn activate(pid: i32, data_dir: &Path) -> Result<(), Failure> {
     let bundle = ffi::pid_path(pid)
         .as_deref()
         .and_then(bundle_of)
-        .ok_or_else(|| Failure::Activate(format!("找不到 pid {pid} 所在的应用包")))?;
+        .ok_or_else(|| Failure::Activate(format!("Can't find the app bundle of pid {pid}")))?;
     tools::open_existing(&bundle, &[data_dir_flag(data_dir)]).map_err(Failure::Activate)
 }
 
@@ -574,21 +584,21 @@ fn bundle_of(executable: &Path) -> Option<PathBuf> {
 /// 结束一个进程：先请它退出，过了宽限时间还在就强杀。返回它是不是真的没了。
 pub fn stop(pid: i32, grace: Duration, log: &Log) -> bool {
     if let Err(e) = ffi::terminate(pid) {
-        log.line(format_args!("给 pid {pid} 发 SIGTERM 失败：{e}"));
+        log.line(format_args!("Sending SIGTERM to pid {pid} failed: {e}"));
     }
     if gone_within(pid, grace) {
         return true;
     }
     log.line(format_args!(
-        "pid {pid} 在 {} ms 内没有退出，强行结束",
+        "pid {pid} did not exit within {} ms; killing it",
         grace.as_millis()
     ));
     if let Err(e) = ffi::kill_now(pid) {
-        log.line(format_args!("给 pid {pid} 发 SIGKILL 失败：{e}"));
+        log.line(format_args!("Sending SIGKILL to pid {pid} failed: {e}"));
     }
     let gone = gone_within(pid, KILL_WAIT);
     if !gone {
-        log.line(format_args!("pid {pid} 强杀之后仍然在"));
+        log.line(format_args!("pid {pid} is still there after SIGKILL"));
     }
     gone
 }
@@ -604,7 +614,7 @@ fn gone_within(pid: i32, limit: Duration) -> bool {
 fn watch(pid: i32, log: &Log) {
     if let Err(e) = ffi::wait_for_exit(pid, None) {
         log.line(format_args!(
-            "等不了 pid {pid} 的退出事件（{e}），改成每秒看一次"
+            "Can't wait for the exit of pid {pid} ({e}); checking once a second instead"
         ));
         while ffi::pid_alive(pid) {
             std::thread::sleep(Duration::from_secs(1));
@@ -730,7 +740,7 @@ mod tests {
         let status = child.wait().expect("收不回 sh");
         assert!(!status.success());
         let text = std::fs::read_to_string(log.path()).expect("读日志");
-        assert!(text.contains("强行结束"), "{text}");
+        assert!(text.contains("killing it"), "{text}");
     }
 
     #[test]

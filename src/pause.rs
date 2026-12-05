@@ -44,11 +44,11 @@ impl Reason {
 
     pub const fn text(self) -> &'static str {
         match self {
-            Reason::Asleep => "系统睡眠",
-            Reason::ScreensOff => "屏幕关闭",
-            Reason::Away => "会话不在前台",
-            Reason::Locked => "屏幕锁定",
-            Reason::Test => "测试暂停",
+            Reason::Asleep => "system sleep",
+            Reason::ScreensOff => "screens off",
+            Reason::Away => "session not in front",
+            Reason::Locked => "screen locked",
+            Reason::Test => "test pause",
         }
     }
 }

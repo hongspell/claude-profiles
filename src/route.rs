@@ -172,16 +172,16 @@ pub fn plan(dests: &[Dest], front_pids: &[i32]) -> Plan {
 /// 这条链接能不能转：得是我们管的那个协议，不能太长，不能有控制字符和空白。
 pub fn check(url: &str, scheme: &str) -> Result<(), String> {
     if url.len() > MAX_URL_BYTES {
-        return Err(format!("太长（{} 字节）", url.len()));
+        return Err(format!("it is too long ({} bytes)", url.len()));
     }
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("里面有空白或控制字符".to_owned());
+        return Err("it contains whitespace or control characters".to_owned());
     }
     let (head, _) = url
         .split_once(':')
-        .ok_or_else(|| "不是一条链接".to_owned())?;
+        .ok_or_else(|| "it is not a link".to_owned())?;
     if !head.eq_ignore_ascii_case(scheme) {
-        return Err(format!("不是 {scheme}:// 链接"));
+        return Err(format!("it is not a {scheme}:// link"));
     }
     Ok(())
 }

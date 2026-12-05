@@ -60,7 +60,9 @@ pub fn valid_scheme(scheme: &str) -> bool {
 pub fn scheme_from_env() -> Result<String, String> {
     match std::env::var(ENV_SCHEME) {
         Ok(scheme) if valid_scheme(&scheme) => Ok(scheme.to_ascii_lowercase()),
-        Ok(scheme) => Err(format!("{ENV_SCHEME} 的值 {scheme:?} 不是合法的协议名")),
+        Ok(scheme) => Err(format!(
+            "The value {scheme:?} of {ENV_SCHEME} is not a valid scheme name"
+        )),
         Err(_) => Ok(DEFAULT_SCHEME.to_owned()),
     }
 }
@@ -80,9 +82,9 @@ pub fn read_conf(program: &Path) -> Result<Conf, String> {
         .parent()
         .and_then(Path::parent)
         .map(|contents| contents.join("Resources").join(CONF))
-        .ok_or_else(|| format!("{} 不在应用包里", program.display()))?;
-    let text =
-        std::fs::read_to_string(&conf).map_err(|e| format!("读不了 {}：{e}", conf.display()))?;
+        .ok_or_else(|| format!("{} is not inside an app bundle", program.display()))?;
+    let text = std::fs::read_to_string(&conf)
+        .map_err(|e| format!("Can't read {}: {e}", conf.display()))?;
     parse_conf(&text)
 }
 
@@ -102,14 +104,14 @@ pub fn test_setting(program: &Path, name: &str) -> Option<String> {
 /// 生成（或重新生成）路由应用包：先在旁边建好、签好名，再整个换上去，然后让系统登记它。
 pub fn install(places: &Places, scheme: &str) -> Result<PathBuf, String> {
     if !valid_scheme(scheme) {
-        return Err(format!("{scheme:?} 不是合法的协议名"));
+        return Err(format!("{scheme:?} is not a valid scheme name"));
     }
     let program = tools::ui_program()?;
     let target = path(places);
     let staging = places.apps.join(".router.new.app");
     std::fs::create_dir_all(&places.apps)
-        .map_err(|e| format!("建不了 {}：{e}", places.apps.display()))?;
-    tools::remove_tree(&staging).map_err(|e| format!("清不掉 {}：{e}", staging.display()))?;
+        .map_err(|e| format!("Can't create {}: {e}", places.apps.display()))?;
+    tools::remove_tree(&staging).map_err(|e| format!("Can't clear {}: {e}", staging.display()))?;
     if let Err(e) = build(&staging, &program, places, scheme) {
         let _ = tools::remove_tree(&staging);
         return Err(e);
@@ -117,7 +119,7 @@ pub fn install(places: &Places, scheme: &str) -> Result<PathBuf, String> {
     let swapped = tools::remove_tree(&target).and_then(|()| std::fs::rename(&staging, &target));
     if let Err(e) = swapped {
         let _ = tools::remove_tree(&staging);
-        return Err(format!("放不到 {}：{e}", target.display()));
+        return Err(format!("Can't move it to {}: {e}", target.display()));
     }
     tools::register(&target)?;
     Ok(target)
@@ -136,16 +138,17 @@ fn build(dir: &Path, program: &Path, places: &Places, scheme: &str) -> Result<()
     let contents = dir.join("Contents");
     let macos = contents.join("MacOS");
     let resources = contents.join("Resources");
-    let failed = |what: &str, e: std::io::Error| format!("生成路由应用时{what}：{e}");
-    std::fs::create_dir_all(&macos).map_err(|e| failed("建不了目录", e))?;
-    std::fs::create_dir_all(&resources).map_err(|e| failed("建不了目录", e))?;
-    std::fs::copy(program, macos.join(PROGRAM)).map_err(|e| failed("复制不了程序", e))?;
+    let failed =
+        |what: &str, e: std::io::Error| format!("Can't build the router app ({what}): {e}");
+    std::fs::create_dir_all(&macos).map_err(|e| failed("creating a folder", e))?;
+    std::fs::create_dir_all(&resources).map_err(|e| failed("creating a folder", e))?;
+    std::fs::copy(program, macos.join(PROGRAM)).map_err(|e| failed("copying the program", e))?;
     let has_icon = bundle::icon_file(&places.original)
         .is_some_and(|icon| std::fs::copy(icon, resources.join(ICON)).is_ok());
     std::fs::write(resources.join(CONF), conf_text(places, scheme)?)
-        .map_err(|e| failed("写不了配置", e))?;
+        .map_err(|e| failed("writing the config", e))?;
     std::fs::write(contents.join("Info.plist"), info_plist(scheme, has_icon))
-        .map_err(|e| failed("写不了 Info.plist", e))?;
+        .map_err(|e| failed("writing Info.plist", e))?;
     tools::sign_ad_hoc(dir)
 }
 
@@ -158,9 +161,13 @@ fn conf_text(places: &Places, scheme: &str) -> Result<String, String> {
     ];
     let mut text = String::new();
     for (key, value) in fields {
-        let value = value.ok_or_else(|| format!("{key} 的路径不是合法的 UTF-8，写不进路由应用"))?;
+        let value = value.ok_or_else(|| {
+            format!("The path of {key} is not valid UTF-8 and can't be written into the router app")
+        })?;
         if value.contains('\n') {
-            return Err(format!("{key} 里有换行，写不进路由应用"));
+            return Err(format!(
+                "{key} contains a line break and can't be written into the router app"
+            ));
         }
         let _ = writeln!(text, "{key}={value}");
     }
@@ -171,11 +178,13 @@ fn parse_conf(text: &str) -> Result<Conf, String> {
     let get = |key: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-            .ok_or_else(|| format!("路由应用里的配置缺少 {key}"))
+            .ok_or_else(|| format!("The router app's config is missing {key}"))
     };
     let scheme = get("scheme")?;
     if !valid_scheme(scheme) {
-        return Err(format!("路由应用里记的协议名 {scheme:?} 不合法"));
+        return Err(format!(
+            "The scheme name {scheme:?} recorded in the router app is not valid"
+        ));
     }
     Ok(Conf {
         scheme: scheme.to_owned(),
