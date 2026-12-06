@@ -92,6 +92,7 @@ fn main() -> ExitCode {
         ["links", "handler", scheme] => links_handler(scheme),
         ["links", "claim", scheme, app] => links_claim(scheme, app),
         ["ui", name, pid, flags @ ..] => show_ui(name, pid, flags),
+        ["icon", copy, original, color] => dress(copy, original, color),
         ["alert", title, text] => alert(title, text, None),
         ["alert", title, text, log] => alert(title, text, Some(Path::new(log))),
         ["probe", rest @ ..] => ui::inspect::run(rest).unwrap_or_else(usage),
@@ -99,9 +100,20 @@ fn main() -> ExitCode {
     }
 }
 
+/// 给一个副本设带颜色圆点的图标。监护进程在启动副本之前叫它（那个程序里没有 AppKit）。
+fn dress(copy: &str, original: &str, color: &str) -> ExitCode {
+    let Some(color) = look::Color::parse(color) else {
+        return fail(format!("{color} is not a color"));
+    };
+    match ui::icon::dress(Path::new(copy), Path::new(original), color) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(e),
+    }
+}
+
 fn usage() -> ExitCode {
     eprintln!(
-        "This program is not meant to be run directly; see claude-profiles.\n  ui <name> <pid> [--borders-off]\n  manager\n  alert <title> <text> [log-file]\n  route <link>…\n  links handler <scheme> | claim <scheme> <app-bundle>\n  probe session | identity | windows [front | <pid>] | watch-windows <seconds> [pid…] | test-window <seconds> [setting…] [step…] | overlay <pid> <seconds> [key=value…]"
+        "This program is not meant to be run directly; see claude-profiles.\n  ui <name> <pid> [--borders-off]\n  manager\n  icon <copy> <original> <color>\n  alert <title> <text> [log-file]\n  route <link>…\n  links handler <scheme> | claim <scheme> <app-bundle>\n  probe session | identity | windows [front | <pid>] | watch-windows <seconds> [pid…] | test-window <seconds> [setting…] [step…] | overlay <pid> <seconds> [key=value…]"
     );
     ExitCode::from(2)
 }

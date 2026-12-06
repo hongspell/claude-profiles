@@ -26,6 +26,10 @@ pub const MAX_REORDER_ROUNDS: u8 = 5;
 /// 比这小的窗口不画边框：提示条、下拉菜单、全屏时那条看不见的工具栏之类。
 const MIN_W: f64 = 200.0;
 const MIN_H: f64 = 120.0;
+/// 已经画着边框的窗口，缩到比这还小才不画。调度中心打开的时候，窗口服务器报的是缩略图的位置和大小
+/// （实测），窗口一多，缩略图就比上面那个下限小了；它还是同一个窗口，边框该跟过去。
+const KEPT_W: f64 = 48.0;
+const KEPT_H: f64 = 32.0;
 
 /// 一次观察里的一个目标窗口。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,7 +42,8 @@ pub struct Target {
 }
 
 /// 从“屏幕上的窗口，从前到后”里挑出某个进程的、该画边框的窗口。
-pub fn targets(on_screen: &[WindowInfo], pid: i32) -> Vec<Target> {
+/// `kept` 是已经画着边框的那些窗口（见 [`Tracker::bound`]）：它们缩小了也还算。
+pub fn targets(on_screen: &[WindowInfo], pid: i32, kept: &[u32]) -> Vec<Target> {
     on_screen
         .iter()
         .enumerate()
@@ -47,8 +52,10 @@ pub fn targets(on_screen: &[WindowInfo], pid: i32) -> Vec<Target> {
                 && window.layer == 0
                 && window.on_screen
                 && window.alpha > 0.0
-                && window.bounds.w >= MIN_W
-                && window.bounds.h >= MIN_H
+                && ((window.bounds.w >= MIN_W && window.bounds.h >= MIN_H)
+                    || (kept.contains(&window.id)
+                        && window.bounds.w >= KEPT_W
+                        && window.bounds.h >= KEPT_H))
         })
         .map(|(index, window)| Target {
             id: window.id,
@@ -189,6 +196,14 @@ impl Tracker {
     #[cfg(test)]
     pub fn pool_size(&self) -> usize {
         self.slots.len()
+    }
+
+    /// 现在有边框跟着的那些目标窗口。
+    pub fn bound(&self) -> Vec<u32> {
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.bound.map(|bound| bound.target))
+            .collect()
     }
 
     /// 还有没有边框在等目标停稳。有的话下一次观察要来得快一些。
@@ -476,12 +491,24 @@ mod tests {
             invisible,
         ];
         assert_eq!(
-            targets(&list, 10),
+            targets(&list, 10, &[]),
             [target(3, R1, Some(2)), target(6, R2, Some(5))]
         );
-        assert_eq!(targets(&list, 11), []);
+        assert_eq!(targets(&list, 11, &[]), []);
         // 排在最前面的目标，前面没有别的窗口。
-        assert_eq!(targets(&list[2..3], 10), [target(3, R1, None)]);
+        assert_eq!(targets(&list[2..3], 10, &[]), [target(3, R1, None)]);
+    }
+
+    #[test]
+    fn a_window_that_has_a_border_keeps_it_as_a_thumbnail() {
+        // 调度中心里的缩略图：比平时的下限小。
+        let thumbnail = Rect::new(1286.0, 484.0, 150.0, 100.0);
+        let speck = Rect::new(10.0, 10.0, 40.0, 20.0);
+        let list = [window(3, 10, 0, thumbnail), window(6, 10, 0, speck)];
+        // 没画过边框的小窗口（提示条、菜单）照旧不算。
+        assert_eq!(targets(&list, 10, &[]), []);
+        // 画着边框的缩小了还算；小到看不见的不算。
+        assert_eq!(targets(&list, 10, &[3, 6]), [target(3, thumbnail, None)]);
     }
 
     #[test]

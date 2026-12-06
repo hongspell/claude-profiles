@@ -21,6 +21,7 @@ use crate::copy::{self, CloneError};
 use crate::ffi;
 use crate::launch::{self, Decision, Refusal};
 use crate::log::Log;
+use crate::look;
 use crate::policy::{self, Ensured};
 use crate::procs::{self, ClaudeMain};
 use crate::profile::{self, NameError, Places, Profile};
@@ -377,10 +378,12 @@ fn guarded(
                         "This copy has no clone record; taking its current version {version} as the baseline"
                     ));
                 }
+                dress(places, profile, log);
                 return start(profile, settings, log);
             }
             Decision::CloneThenLaunch => {
                 reclone(places, profile, log)?;
+                dress(places, profile, log);
                 return start(profile, settings, log);
             }
         }
@@ -412,6 +415,62 @@ fn reclone(places: &Places, profile: &Profile, log: &Log) -> Result<(), Failure>
             }
             _ => Err(Failure::Clone(e)),
         },
+    }
+}
+
+/// 给副本设图标最多等多久。
+const DRESS_LIMIT: Duration = Duration::from_secs(10);
+
+/// 副本的自定义图标放在包最外层的这个文件里（名字末尾是一个回车符，系统定的）。
+const ICON_FILE: &str = "Icon\r";
+
+/// 启动之前让副本带上这个 profile 颜色的图标（原版图标右下角一个圆点），程序坞和 Cmd-Tab 里才分得出谁是谁。
+///
+/// 画图要 AppKit，这个程序里没有，所以叫旁边的界面程序去做。副本是新克隆的、或者颜色换过了才做；
+/// 做不成只记一笔，不拦着启动。包里 `Contents` 下面的东西不动，签名还在。
+fn dress(places: &Places, profile: &Profile, log: &Log) {
+    let color = look::load(profile).color;
+    let wanted = format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b);
+    let copy = profile.copy_path();
+    let record = profile.dir().join("icon");
+    let current = std::fs::read_to_string(&record).unwrap_or_default();
+    if current.trim() == wanted && copy.join(ICON_FILE).exists() {
+        return;
+    }
+    let done = tools::ui_program().and_then(|program| {
+        let mut child = Command::new(program)
+            .arg("icon")
+            .arg(&copy)
+            .arg(&places.original)
+            .arg(&wanted)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("can't start the UI program: {e}"))?;
+        let begun = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => return Err(format!("the UI program failed ({status})")),
+                Ok(None) if begun.elapsed() < DRESS_LIMIT => std::thread::sleep(POLL),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("it took too long".to_owned());
+                }
+                Err(e) => return Err(format!("can't wait for the UI program: {e}")),
+            }
+        }
+    });
+    match done {
+        Ok(()) => {
+            if let Err(e) = std::fs::write(&record, &wanted) {
+                log.line(format_args!("Can't record the copy's icon color: {e}"));
+            }
+            log.line(format_args!("Gave the copy an icon with a {wanted} dot"));
+        }
+        Err(e) => log.line(format_args!("The copy keeps the plain icon: {e}")),
     }
 }
 

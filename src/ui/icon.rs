@@ -6,11 +6,16 @@
 
 use objc2::AnyThread;
 use objc2::rc::Retained;
+use std::path::Path;
+
 use objc2_app_kit::{
     NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace,
-    NSGradient, NSGradientDrawingOptions, NSGraphicsContext,
+    NSGradient, NSGradientDrawingOptions, NSGraphicsContext, NSImage, NSWorkspace,
+    NSWorkspaceIconCreationOptions,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSPoint};
+use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSSize, NSString};
+
+use crate::look::Color;
 
 use super::theme::{inset, rect, rounded};
 
@@ -107,8 +112,8 @@ fn draw(side: f64) {
     }
 }
 
-/// 画一张边长 `side` 像素的图标，出 PNG 的字节。
-pub fn png(side: isize) -> Result<Vec<u8>, String> {
+/// 一张边长 `side` 像素的位图，`paint` 在里面画（原点在左下角）。
+fn bitmap(side: isize, paint: impl FnOnce(f64)) -> Result<Retained<NSBitmapImageRep>, String> {
     // SAFETY: 位图的内存让它自己分配（`planes` 是空指针）；其余参数是一张 8 位、带透明度的 RGB 图的写法。
     let bitmap = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
@@ -130,15 +135,86 @@ pub fn png(side: isize) -> Result<Vec<u8>, String> {
         .ok_or("Can't draw into the bitmap")?;
     let before = NSGraphicsContext::currentContext();
     NSGraphicsContext::setCurrentContext(Some(&context));
-    draw(side as f64);
+    paint(side as f64);
     context.flushGraphics();
     NSGraphicsContext::setCurrentContext(before.as_deref());
+    Ok(bitmap)
+}
+
+fn encoded(bitmap: &NSBitmapImageRep) -> Result<Vec<u8>, String> {
     // SAFETY: 属性字典是空的。
     let data = unsafe {
         bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
     }
     .ok_or("Can't convert it to PNG")?;
     Ok(data.to_vec())
+}
+
+/// 画一张边长 `side` 像素的图标，出 PNG 的字节。
+pub fn png(side: isize) -> Result<Vec<u8>, String> {
+    encoded(&*bitmap(side, draw)?)
+}
+
+/// 副本图标的边长（像素）。
+const TAGGED: isize = 1024;
+
+/// 一个 profile 的副本用的图标：原版 Claude 现在的图标，右下角压一个这个 profile 颜色的圆点，
+/// 这样程序坞和 Cmd-Tab 里几个 Claude 分得出哪个是哪个。
+///
+/// 底图问系统要（`original` 是没动过的原版应用），所以是系统现在给它的样子（深色图标风格下是深色的那张）。
+fn tagged(original: &Path, color: Color) -> Result<Retained<NSBitmapImageRep>, String> {
+    let path = original.to_str().ok_or("The path is not valid UTF-8")?;
+    let base = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path));
+    bitmap(TAGGED, |side| {
+        let unit = side / 1024.0;
+        base.drawInRect(rect(0.0, 0.0, side, side));
+        // 圆点坐在圆角方块的右下角里面；先垫一圈深色，压在什么底上都有个边。
+        let dot = |radius: f64| {
+            NSBezierPath::bezierPathWithOvalInRect(rect(
+                (760.0 - radius) * unit,
+                (264.0 - radius) * unit,
+                2.0 * radius * unit,
+                2.0 * radius * unit,
+            ))
+        };
+        hex(0x0014_1414, 1.0).setFill();
+        dot(150.0).fill();
+        NSColor::colorWithSRGBRed_green_blue_alpha(
+            f64::from(color.r) / 255.0,
+            f64::from(color.g) / 255.0,
+            f64::from(color.b) / 255.0,
+            1.0,
+        )
+        .setFill();
+        dot(116.0).fill();
+    })
+}
+
+/// 探测用：把副本图标画成一张 PNG。
+pub fn tagged_png(original: &Path, color: Color) -> Result<Vec<u8>, String> {
+    encoded(&*tagged(original, color)?)
+}
+
+/// 把带圆点的图标设成 `copy` 这个应用包的自定义图标。
+///
+/// 系统的做法是在包的最外层放一个带资源分支的 `Icon\r` 文件、给包目录加一个扩展属性；
+/// 包里 `Contents` 下面的东西一个字节都不动，官方签名还在，钥匙串照样认它。
+pub fn dress(copy: &Path, original: &Path, color: Color) -> Result<(), String> {
+    let bitmap = tagged(original, color)?;
+    let side = TAGGED as f64 / 2.0;
+    let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(side, side));
+    image.addRepresentation(&bitmap);
+    let path = copy.to_str().ok_or("The path is not valid UTF-8")?;
+    let done = NSWorkspace::sharedWorkspace().setIcon_forFile_options(
+        Some(&image),
+        &NSString::from_str(path),
+        NSWorkspaceIconCreationOptions(0),
+    );
+    if done {
+        Ok(())
+    } else {
+        Err(format!("The system refused to set the icon of {path}"))
+    }
 }
 
 /// 一段数据前面要写的长度：连同 8 个字节的头一起算，大端。

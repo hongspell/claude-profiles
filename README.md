@@ -22,6 +22,7 @@
 - **每个 profile 一个 Dock 图标**：生成一个小的包装应用，拖进 Dock 就行。点一下，没在运行就启动，在运行就切到前台。
 - **有管理界面**：一个窗口里看所有 profile，新建、打开、换颜色、删除都能点（界面是英文的），不想用可以只用命令行。
 - **看得出哪个是哪个**：窗口边框、边框上沿的名字标签、菜单栏里的一个小图标（Claude 自己的标志，和系统图标一个颜色），都可以单独关掉。
+  程序坞和 Cmd-Tab 里，每个 profile 的 Claude 图标右下角带一个它的颜色的圆点（给副本设的自定义图标，不动包里的内容，官方签名还在；换了颜色下次打开生效）。
 - **不会开错账号**：启动后确认 Claude 真的用上了这个 profile 的数据目录，没用上就结束它；后台助手会拦下
   “不带参数就被启动的副本”（比如直接点了副本自己的图标、登录时系统恢复应用），按正确的方式重开。
 - **跟着原版更新**：副本的自更新是关掉的；原版更新之后，下次启动 profile 时自动重新克隆。
@@ -257,7 +258,7 @@ output and the logs are all in English.
 - **A global shortcut per profile** – record a key combination in the manager (or `profile set <name> shortcut ctrl+opt+1`)
   and press it anywhere to bring that profile's Claude to the front. No privacy permission needed.
 - **Menu bar badge** – click it to open the manager on that profile; right-click for a small panel with the border and label switches, Bring to Front and Quit.
-- **Tell windows apart** – a coloured window border, a name tag on the border and a native-looking menu bar icon (Claude's own tray glyph, read from the installed app) (each can be turned off).
+- **Tell windows apart** – a coloured window border, a name tag on the border and a native-looking menu bar icon (Claude's own tray glyph, read from the installed app) (each can be turned off). In the Dock and Cmd-Tab each profile's Claude icon carries a dot in the profile's colour.
 - **No wrong-account launches** – after start-up it verifies that Claude really uses the profile's data directory;
   an optional background helper stops copies that were started without the argument (e.g. restored at login) and reopens them correctly.
 - **Follows upstream updates** – self-update is disabled in the copies; when the original Claude is updated, the copy is re-cloned on the next launch.

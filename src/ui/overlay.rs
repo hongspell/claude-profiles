@@ -774,7 +774,8 @@ impl Overlay {
             return;
         };
         self.standing_down.set(false);
-        let targets = track::targets(&list, self.config.pid);
+        let kept = self.tracker.borrow().bound();
+        let targets = track::targets(&list, self.config.pid, &kept);
         let mine: Vec<(u32, Rect)> = list
             .iter()
             .filter(|window| window.pid == self.me)

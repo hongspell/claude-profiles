@@ -50,6 +50,17 @@ pub fn run(words: &[&str]) -> Option<ExitCode> {
             }
             ExitCode::SUCCESS
         }
+        ["render", "tagged", original, color, out] => {
+            use objc2_app_kit::NSApplicationActivationPolicy;
+            let _started = super::start(NSApplicationActivationPolicy::Accessory)?;
+            let done = Color::parse(color)
+                .ok_or_else(|| format!("{color} is not a color"))
+                .and_then(|color| super::icon::tagged_png(Path::new(original), color))
+                .and_then(|png| {
+                    std::fs::write(out, png).map_err(|e| format!("can't write it: {e}"))
+                });
+            report(done, Path::new(out))
+        }
         ["render", "icon", out] => {
             use objc2_app_kit::NSApplicationActivationPolicy;
             let _started = super::start(NSApplicationActivationPolicy::Accessory)?;
