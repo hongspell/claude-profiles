@@ -10,6 +10,7 @@ pub mod ax;
 pub mod border;
 pub mod chooser;
 pub mod demo;
+pub mod figures;
 pub mod forward;
 pub mod glow;
 pub mod hotkey;
@@ -80,6 +81,19 @@ pub(crate) fn write_png(view: &NSView, shade: f64, out: &std::path::Path) -> Res
     } else {
         Err(format!("Can't write {path}"))
     }
+}
+
+/// 本地时间现在比 UTC 快多少秒（东八区是 28800）。问不出来就当成 UTC。
+pub(crate) fn zone_secs() -> i64 {
+    // SAFETY: 传空指针只是问现在几点。
+    let now: libc::time_t = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: 两个指针都指向这个函数里的变量；成了才去读它写的东西。
+    if unsafe { libc::localtime_r(&now, tm.as_mut_ptr()) }.is_null() {
+        return 0;
+    }
+    // SAFETY: 上面成了，这块已经被填好。
+    unsafe { tm.assume_init() }.tm_gmtoff
 }
 
 /// 过 `seconds` 秒在主线程上调一次 `f`。只调一次：要接着调的，在 `f` 里再定下一次。

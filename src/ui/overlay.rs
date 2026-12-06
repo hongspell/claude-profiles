@@ -37,8 +37,9 @@ use objc2_foundation::{
 use super::Subscription;
 use super::border::{self, Border, Style};
 use super::hotkey::HotKey;
-use super::status::{Choice, Content, Notice, Status};
+use super::status::{Account, Choice, Content, Notice, Status};
 use super::windows;
+use crate::advise;
 use crate::audit;
 use crate::bundle::Bundle;
 use crate::ffi;
@@ -77,6 +78,8 @@ const IDLE_MS: u64 = 2000;
 const CENSUS_MS: u64 = 5000;
 /// 隔多久重新看一遍菜单栏项该是什么样（有没有新的告警）。菜单每次点开之前另外现算一遍。
 const STATUS_MS: u64 = 30_000;
+/// 菜单栏图标归谁放的那把锁，在根目录下。
+const MENU_LOCK: &str = "menubar.lock";
 /// 叫系统把 Claude 切到前台之后，过多久看它切过去没有。
 const FRONT_CHECK_SECS: f64 = 0.4;
 
@@ -142,6 +145,8 @@ struct Overlay {
     status: RefCell<Option<Rc<Status>>>,
     /// 下一次重新看菜单栏项的时候。
     status_due: Cell<u64>,
+    /// 菜单栏里只留一个图标：拿着这把锁的那个界面进程放。它退出，锁自己松开，别的进程下一轮接手。
+    menu_lock: RefCell<Option<std::fs::File>>,
     pause: RefCell<Pause>,
     /// 快节奏维持到什么时候。
     hurry_until: Cell<u64>,
@@ -180,6 +185,7 @@ impl Overlay {
             leaked: RefCell::new(Vec::new()),
             status: RefCell::new(None),
             status_due: Cell::new(0),
+            menu_lock: RefCell::new(None),
             pause: RefCell::new(Pause::default()),
             hurry_until: Cell::new(0),
             census_due: Cell::new(0),
@@ -421,15 +427,106 @@ impl Overlay {
             label: look.label,
             borders_allowed: self.config.borders,
             shortcut: look.shortcut.map(Shortcut::symbols).unwrap_or_default(),
+            accounts: self.accounts(),
+        }
+    }
+
+    /// 所有账号现在各用了多少。只有一个账号就不列（上面那行已经是它）。
+    fn accounts(&self) -> Vec<Account> {
+        let Some(places) = &self.config.places else {
+            return Vec::new();
+        };
+        let running = procs::claude_mains();
+        let now = wall_ms();
+        let read: Vec<_> = crate::wrapper::names(places)
+            .into_iter()
+            .filter_map(|name| {
+                let profile = Profile::new(&places.root, &name).ok()?;
+                let folder = profile.data_dir();
+                Some((
+                    look::load(&profile).color,
+                    running.iter().any(|main| main.uses(&folder)),
+                    crate::usage::read(&folder, now),
+                    name,
+                ))
+            })
+            .collect();
+        if read.len() < 2 {
+            return Vec::new();
+        }
+        let pressures: Vec<_> = read
+            .iter()
+            .map(|(_, _, usage, _)| usage.as_ref().and_then(advise::pressure))
+            .collect();
+        let best = advise::roomiest(&pressures);
+        read.into_iter()
+            .enumerate()
+            .map(|(index, (color, running, usage, name))| {
+                let brief = usage
+                    .as_ref()
+                    .map(|usage| advise::brief(usage, now))
+                    .unwrap_or_default();
+                Account {
+                    name,
+                    color,
+                    running,
+                    used: brief.used,
+                    detail: brief.detail,
+                    early: brief.early,
+                    best: best == Some(index),
+                }
+            })
+            .collect()
+    }
+
+    /// 把这个 profile 现在的额度记一笔（变了才记）：统计窗口里的那条额度曲线就是这么攒出来的。
+    fn note_limits(&self) {
+        let Some(profile) = &self.config.profile else {
+            return;
+        };
+        let Some(usage) = crate::usage::read(&profile.data_dir(), wall_ms()) else {
+            return;
+        };
+        let level = (usage.at_ms, usage.five_hour, usage.weekly);
+        if let Err(e) = crate::stats::note_level(&super::figures::limits_path(profile), level) {
+            self.detail(format_args!("limits: {e}"));
+        }
+    }
+
+    /// 菜单栏的图标归不归这个进程放。几个 profile 同时开着也只留一个：谁先拿到锁谁放。
+    /// 不知道东西放在哪（探测、测试）就没有别人，算自己的。
+    fn owns_menu(&self) -> bool {
+        let Some(places) = &self.config.places else {
+            return true;
+        };
+        if self.menu_lock.borrow().is_some() {
+            return true;
+        }
+        match tools::try_lock(&places.root.join(MENU_LOCK)) {
+            Ok(Some(file)) => {
+                *self.menu_lock.borrow_mut() = Some(file);
+                true
+            }
+            Ok(None) => false,
+            // 锁文件开不了：宁可多一个图标，也不要一个都没有。
+            Err(e) => {
+                self.detail(format_args!("menu lock: {e}"));
+                true
+            }
         }
     }
 
     /// 让菜单栏项和现在的设置、现在的告警对上。设置里关了它就藏起来。
     fn refresh_status(self: &Rc<Self>) {
         self.status_due.set(self.now() + STATUS_MS);
+        self.note_limits();
         let look = self.look.get();
         let existing = self.status.borrow().clone();
         if !look.menu {
+            // 自己不要图标了：把位置让出来，别的开着的 profile 可以放。
+            self.menu_lock.borrow_mut().take();
+        }
+        if !look.menu || !self.owns_menu() {
             if let Some(status) = existing {
                 status.show(false);
             }
@@ -438,7 +535,6 @@ impl Overlay {
         let status = match existing {
             Some(status) => status,
             None => {
-                let clicked = Rc::downgrade(self);
                 let opening = Rc::downgrade(self);
                 let chosen = Rc::downgrade(self);
                 let status = Rc::new(Status::new(
@@ -450,7 +546,8 @@ impl Overlay {
                         .map(|profile| profile.copy_path())
                         .as_deref(),
                     &format!("profile-{}", self.config.name),
-                    move || clicked.upgrade().is_some_and(|this| this.open_manager()),
+                    // 左键不接手：打开面板，账号都列在里面。
+                    || false,
                     move || {
                         if let Some(this) = opening.upgrade() {
                             this.refresh_status();
@@ -490,9 +587,10 @@ impl Overlay {
         let flip = |look: &mut Look| match choice {
             Choice::Border => look.border = !look.border,
             Choice::Label => look.label = !look.label,
-            Choice::Front | Choice::Manage | Choice::Quit => {}
+            Choice::Front | Choice::Manage | Choice::Quit | Choice::Switch(_) => {}
         };
         match (choice, &self.config.profile) {
+            (Choice::Switch(index), _) => self.switch_to(index),
             (Choice::Front, _) => self.bring_to_front(),
             (Choice::Manage, _) => {
                 self.open_manager();
@@ -514,6 +612,27 @@ impl Overlay {
             }
         }
         self.poke();
+    }
+
+    /// 切到面板里第几个账号：是自己就把窗口切到前台；是别的就打开它的包装应用，
+    /// 和点 Dock 图标一样（开着就切过去，没开就由它的监护进程起）。
+    fn switch_to(self: &Rc<Self>, index: usize) {
+        let Some(places) = &self.config.places else {
+            return;
+        };
+        let Some(name) = crate::wrapper::names(places).into_iter().nth(index) else {
+            return;
+        };
+        if name == self.config.name {
+            self.bring_to_front();
+            return;
+        }
+        let wrapper = places.wrapper_path(&name);
+        self.say(format_args!("Switch to {name}"));
+        // `open` 要等对方应答，放到另一个线程去，不卡界面。
+        let _ = std::thread::Builder::new().spawn(move || {
+            let _ = tools::open_file(&wrapper);
+        });
     }
 
     /// 打开管理窗口并让它选中这个 profile。不知道东西放在哪（探测、测试）就做不了，返回假。
@@ -915,6 +1034,15 @@ impl Overlay {
         }
         self.detail(format_args!("leak windows={count}"));
     }
+}
+
+/// 现在的钟点（1970 年起的毫秒）。用量里的时刻都是这个钟，和 `Overlay::now` 那个只管先后的不是一回事。
+fn wall_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 pub fn run(config: Config) -> ExitCode {

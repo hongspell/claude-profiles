@@ -7,6 +7,7 @@
 //! 和 `claude-profiles` 共用的那几个模块在这里只用到一部分，所以它们的“没用到”警告在这里关掉；
 //! 有没有真的没人用的代码，由那边的编译把关。
 
+mod advise;
 #[allow(dead_code)]
 mod audit;
 #[allow(dead_code)]
@@ -26,6 +27,7 @@ mod procs;
 #[allow(dead_code)]
 mod profile;
 mod route;
+mod stats;
 #[allow(dead_code)]
 mod router;
 #[cfg(test)]

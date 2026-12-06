@@ -48,6 +48,10 @@ const PANEL_RADIUS: f64 = 14.0;
 const HEADER: f64 = 52.0;
 const NOTICE: f64 = 22.0;
 const ROW: f64 = 32.0;
+/// 一个账号占的那一行有多高（名字一行，下面一行小字）。
+const ACCOUNT: f64 = 40.0;
+/// 账号行的 tag 从这里起，和下面那几行的分开。
+const ACCOUNT_TAG: isize = 100;
 const GAP: f64 = 9.0;
 /// 面板离菜单栏多远。
 const DROP: f64 = 6.0;
@@ -75,6 +79,24 @@ pub enum Choice {
     Manage,
     /// 退出这个 profile 的 Claude。
     Quit,
+    /// 切到第几个账号（[`Content::accounts`] 里的下标）：在运行就切到前台，没在运行就启动。
+    Switch(usize),
+}
+
+/// 面板里的一个账号。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub name: String,
+    pub color: Color,
+    pub running: bool,
+    /// 两个额度各用了多少，已经写成给人看的样子。没数就是空的。
+    pub used: String,
+    /// 下面那行小字：多久后重置（或者早多久用完）、这份数多旧。
+    pub detail: String,
+    /// 照现在的速度撑不到重置。
+    pub early: bool,
+    /// 余量最多的那个。
+    pub best: bool,
 }
 
 /// 菜单里该写的东西。
@@ -90,6 +112,8 @@ pub struct Content {
     pub borders_allowed: bool,
     /// 把它切到前台的全局快捷键，写成符号（`⌃⌥1`）。没设就是空的。
     pub shortcut: String,
+    /// 所有账号，连这个自己。菜单栏上只有一个图标，点开要看得到每一个。
+    pub accounts: Vec<Account>,
 }
 
 /// 菜单里的一条提示：行里写短的，鼠标停上去看全的。
@@ -123,18 +147,19 @@ const ROWS: [(Choice, &str); 5] = [
 /// 第二组从第几行开始。
 const SECOND_GROUP: usize = 3;
 
-/// 第几行（能点的那三行）在面板里的位置。`notices` 是上面有几条提示。
-fn row_rect(notices: usize, row: usize) -> NSRect {
+/// 第几行（能点的那几行）在面板里的位置。`notices` 是上面有几条提示，`accounts` 是有几个账号。
+fn row_rect(notices: usize, accounts: usize, row: usize) -> NSRect {
     let gap = if row >= SECOND_GROUP { GAP } else { 0.0 };
     rect(
         6.0,
-        rows_top(notices) + (row as f64) * ROW + gap,
+        rows_top(notices, accounts) + (row as f64) * ROW + gap,
         PANEL_WIDTH - 12.0,
         ROW - 2.0,
     )
 }
 
-fn rows_top(notices: usize) -> f64 {
+/// 账号那一段从哪开始。
+fn accounts_top(notices: usize) -> f64 {
     let notes = if notices > 0 {
         (notices as f64) * NOTICE + 6.0
     } else {
@@ -143,13 +168,32 @@ fn rows_top(notices: usize) -> f64 {
     HEADER + notes + GAP
 }
 
-fn panel_height(notices: usize) -> f64 {
-    rows_top(notices) + (ROWS.len() as f64) * ROW + GAP + 6.0
+/// 第几个账号那一行的位置。
+fn account_rect(notices: usize, index: usize) -> NSRect {
+    rect(
+        6.0,
+        accounts_top(notices) + (index as f64) * ACCOUNT,
+        PANEL_WIDTH - 12.0,
+        ACCOUNT - 2.0,
+    )
+}
+
+fn rows_top(notices: usize, accounts: usize) -> f64 {
+    let list = if accounts > 0 {
+        (accounts as f64) * ACCOUNT + GAP
+    } else {
+        0.0
+    };
+    accounts_top(notices) + list
+}
+
+fn panel_height(notices: usize, accounts: usize) -> f64 {
+    rows_top(notices, accounts) + (ROWS.len() as f64) * ROW + GAP + 6.0
 }
 
 /// 键盘的上、下键从当前行（可以没有）走一步，落到哪一行。不能点的行跳过，到头了转回另一头。
-fn next_row(current: Option<usize>, step: isize, usable: [bool; ROWS.len()]) -> Option<usize> {
-    let count = ROWS.len() as isize;
+fn next_row(current: Option<usize>, step: isize, usable: &[bool]) -> Option<usize> {
+    let count = usable.len() as isize;
     // 还没有当前行：往下是第一行，往上是最后一行。
     let start = match (current, step >= 0) {
         (Some(row), _) => row as isize,
@@ -181,8 +225,10 @@ type Picked = Box<dyn Fn(Choice)>;
 struct FaceIvars {
     content: RefCell<Option<Content>>,
     color: Cell<Color>,
-    /// 能点的那三行，从上到下。
+    /// 能点的那几行，从上到下。
     rows: RefCell<Vec<Retained<GlowButton>>>,
+    /// 账号那几行。只增不减：账号少了，多出来的藏起来。
+    accounts: RefCell<Vec<Retained<GlowButton>>>,
     /// 点了哪一项告诉谁。面板先建，知道该告诉谁在后，所以先空着。
     picked: RefCell<Option<Picked>>,
     /// 按了 Esc：收起面板。也是后来才知道该叫谁。
@@ -226,9 +272,15 @@ define_class!(
             let row = sender
                 .and_then(|sender| sender.downcast_ref::<NSButton>())
                 .and_then(|button| usize::try_from(button.tag()).ok());
-            let Some((choice, _)) = row.and_then(|row| ROWS.get(row)) else {
-                return;
+            let account = sender
+                .and_then(|sender| sender.downcast_ref::<NSButton>())
+                .and_then(|button| usize::try_from(button.tag() - ACCOUNT_TAG).ok());
+            let choice = match (account, row.and_then(|row| ROWS.get(row))) {
+                (Some(index), _) => Choice::Switch(index),
+                (None, Some((choice, _))) => *choice,
+                (None, None) => return,
             };
+            let choice = &choice;
             // 先把回调拿出来再调：它会回头来收面板、改内容。
             let picked = self.ivars().picked.borrow_mut().take();
             if let Some(picked) = picked {
@@ -248,10 +300,11 @@ impl Face {
             content: RefCell::new(None),
             color: Cell::new(theme::ACCENT),
             rows: RefCell::new(Vec::new()),
+            accounts: RefCell::new(Vec::new()),
             picked: RefCell::new(None),
             dismiss: RefCell::new(None),
         });
-        let frame = rect(0.0, 0.0, PANEL_WIDTH, panel_height(0));
+        let frame = rect(0.0, 0.0, PANEL_WIDTH, panel_height(0, 0));
         // SAFETY: `initWithFrame:` 是 NSView 的指定初始化方法，参数是一个 NSRect。
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         let target: &AnyObject = &this;
@@ -263,7 +316,7 @@ impl Face {
                     mtm,
                     title,
                     Kind::MenuRow,
-                    row_rect(0, row),
+                    row_rect(0, 0, row),
                     target,
                     sel!(pick:),
                 );
@@ -278,12 +331,15 @@ impl Face {
         this
     }
 
-    fn notices(&self) -> usize {
+    /// 上面有几条提示、有几个账号：面板多高、各行在哪都看这两个数。
+    fn shape(&self) -> (usize, usize) {
         self.ivars()
             .content
             .borrow()
             .as_ref()
-            .map_or(0, |content| content.notices.len())
+            .map_or((0, 0), |content| {
+                (content.notices.len(), content.accounts.len())
+            })
     }
 
     /// 让那三行对上现在的内容：位置（上面有几条提示）、颜色、开关开没开、能不能点。
@@ -294,8 +350,58 @@ impl Face {
             return;
         };
         let notices = content.notices.len();
+        let count = content.accounts.len();
+        {
+            let mut accounts = ivars.accounts.borrow_mut();
+            let target: &AnyObject = self;
+            while accounts.len() < count {
+                let index = accounts.len();
+                let button = GlowButton::new(
+                    self.mtm(),
+                    "",
+                    Kind::MenuRow,
+                    account_rect(notices, index),
+                    target,
+                    sel!(pick:),
+                );
+                button.setTag(ACCOUNT_TAG + index as isize);
+                button.set_face(true);
+                self.addSubview(&button);
+                accounts.push(button);
+            }
+            for (index, button) in accounts.iter().enumerate() {
+                let Some(account) = content.accounts.get(index) else {
+                    button.setHidden(true);
+                    continue;
+                };
+                button.setHidden(false);
+                button.place(account_rect(notices, index));
+                button.set_name(&account.name);
+                button.set_tint(account.color);
+                button.set_live(account.running);
+                button.set_hint(&account.used);
+                button.set_detail(if account.used.is_empty() {
+                    "No data yet"
+                } else {
+                    &account.detail
+                });
+                button.set_strong(account.best);
+                button.set_grave(account.early);
+                let mut said = account.name.clone();
+                if account.running {
+                    said.push_str(", running");
+                }
+                if !account.used.is_empty() {
+                    said = format!("{said}, {}, {}", account.used, account.detail);
+                }
+                if account.best {
+                    said.push_str(", most headroom");
+                }
+                button.describe(&said);
+            }
+        }
         for (row, button) in ivars.rows.borrow().iter().enumerate() {
-            button.place(row_rect(notices, row));
+            button.place(row_rect(notices, count, row));
             button.set_tint(ivars.color.get());
             let (on, usable) = match ROWS[row].0 {
                 Choice::Front => {
@@ -305,6 +411,8 @@ impl Face {
                 Choice::Manage => (false, true),
                 Choice::Border => (content.border, content.borders_allowed),
                 Choice::Label => (content.label, content.borders_allowed),
+                // 账号那几行不在这张表里。
+                Choice::Switch(_) => (false, true),
                 Choice::Quit => {
                     // 写清楚退出的是谁：菜单栏上可能同时有好几个 profile 的图标。
                     let (name, _) = split_title(&content.title);
@@ -345,18 +453,26 @@ impl Face {
         super::ax::describe(self, &said, false);
     }
 
+    /// 键盘走得到的行，从上到下：先是账号，再是下面那几行。
+    fn stops(&self) -> Vec<Retained<GlowButton>> {
+        let ivars = self.ivars();
+        let accounts = ivars.accounts.borrow();
+        accounts
+            .iter()
+            .filter(|button| !button.isHidden())
+            .chain(ivars.rows.borrow().iter())
+            .cloned()
+            .collect()
+    }
+
     /// 键盘焦点现在在第几行上（不在行上就是没有）。
     fn current(&self) -> Option<usize> {
-        self.ivars()
-            .rows
-            .borrow()
-            .iter()
-            .position(|row| row.focused())
+        self.stops().iter().position(|row| row.focused())
     }
 
     /// 按了一个键。
     fn key(&self, code: u16) {
-        let rows = self.ivars().rows.borrow().clone();
+        let rows = self.stops();
         let step = match code {
             KEY_DOWN | KEY_TAB => 1,
             KEY_UP => -1,
@@ -381,11 +497,8 @@ impl Face {
             }
             _ => return,
         };
-        let mut usable = [false; ROWS.len()];
-        for (slot, row) in usable.iter_mut().zip(&rows) {
-            *slot = row.isEnabled();
-        }
-        let next = next_row(self.current(), step, usable).and_then(|row| rows.get(row));
+        let usable: Vec<bool> = rows.iter().map(|row| row.isEnabled()).collect();
+        let next = next_row(self.current(), step, &usable).and_then(|row| rows.get(row));
         if let (Some(next), Some(window)) = (next, self.window()) {
             window.makeFirstResponder(Some(next));
         }
@@ -439,11 +552,16 @@ impl Face {
                 &theme.tone(theme::WARN),
             );
         }
+        let accounts = content.accounts.len();
         theme.hairline().setFill();
-        for y in [
-            rows_top(notices) - GAP / 2.0,
-            rows_top(notices) + (SECOND_GROUP as f64) * ROW + GAP / 2.0 - 1.0,
-        ] {
+        let mut lines = vec![
+            rows_top(notices, accounts) - GAP / 2.0,
+            rows_top(notices, accounts) + (SECOND_GROUP as f64) * ROW + GAP / 2.0 - 1.0,
+        ];
+        if accounts > 0 {
+            lines.push(accounts_top(notices) - GAP / 2.0);
+        }
+        for y in lines {
             NSBezierPath::fillRect(rect(14.0, y, PANEL_WIDTH - 28.0, 1.0));
         }
     }
@@ -492,7 +610,7 @@ struct Panel {
 
 impl Panel {
     fn new(mtm: MainThreadMarker) -> Rc<Self> {
-        let frame = rect(0.0, 0.0, PANEL_WIDTH, panel_height(0));
+        let frame = rect(0.0, 0.0, PANEL_WIDTH, panel_height(0, 0));
         let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
         // SAFETY: NSPanel（继承自 NSWindow）的指定初始化方法，四个参数的类型和声明一致。
         let window: Retained<KeyPanel> = unsafe {
@@ -571,7 +689,8 @@ impl Panel {
 
     /// 摆到菜单栏项的正下方。`anchor` 是菜单栏项在屏幕上的位置，`screen` 是那块屏幕能用的范围。
     fn open(self: &Rc<Self>, anchor: NSRect, screen: Option<NSRect>) {
-        let height = panel_height(self.face.notices());
+        let (notices, accounts) = self.face.shape();
+        let height = panel_height(notices, accounts);
         let mut x = anchor.origin.x;
         if let Some(screen) = screen {
             let right = screen.origin.x + screen.size.width - 8.0;
@@ -784,8 +903,28 @@ fn sample_panel(mtm: MainThreadMarker) -> Rc<Panel> {
         label: false,
         borders_allowed: true,
         shortcut: "⌃⌥1".to_owned(),
+        accounts: vec![
+            Account {
+                name: "work".to_owned(),
+                color: crate::look::PALETTE[1].1,
+                running: true,
+                used: "5h 39% · 7d 92%".to_owned(),
+                detail: "full ~1 d 4 h early · 40 min ago".to_owned(),
+                early: true,
+                best: false,
+            },
+            Account {
+                name: "personal".to_owned(),
+                color: crate::look::PALETTE[4].1,
+                running: false,
+                used: "5h 0% · 7d 31%".to_owned(),
+                detail: "resets in 4 d 2 h · 3 h ago".to_owned(),
+                early: false,
+                best: true,
+            },
+        ],
     };
-    let height = panel_height(content.notices.len());
+    let height = panel_height(content.notices.len(), content.accounts.len());
     panel
         .window
         .setFrame_display(rect(0.0, 0.0, PANEL_WIDTH, height), false);
@@ -976,7 +1115,7 @@ impl Status {
             }
             .as_deref(),
         );
-        let resized = face.notices() != content.notices.len();
+        let resized = face.shape() != (content.notices.len(), content.accounts.len());
         *face.ivars().content.borrow_mut() = Some(content.clone());
         face.sync();
         face.setNeedsDisplay(true);
@@ -1004,31 +1143,31 @@ mod tests {
 
     #[test]
     fn the_rows_move_down_when_there_are_notices() {
-        assert_eq!(row_rect(0, 1).origin.y - row_rect(0, 0).origin.y, ROW);
-        assert!(row_rect(2, 0).origin.y > row_rect(0, 0).origin.y);
-        assert!(panel_height(2) > panel_height(0));
+        assert_eq!(row_rect(0, 0, 1).origin.y - row_rect(0, 0, 0).origin.y, ROW);
+        assert!(row_rect(2, 0, 0).origin.y > row_rect(0, 0, 0).origin.y);
+        assert!(panel_height(2, 0) > panel_height(0, 0));
         // 最后一行整个在面板里面。
-        let last = row_rect(0, ROWS.len() - 1);
-        assert!(last.origin.y + last.size.height < panel_height(0));
+        let last = row_rect(0, 0, ROWS.len() - 1);
+        assert!(last.origin.y + last.size.height < panel_height(0, 0));
         // 第二组和第一组之间多隔一段。
-        let before = row_rect(0, SECOND_GROUP - 1);
-        assert!(row_rect(0, SECOND_GROUP).origin.y - before.origin.y > ROW);
+        let before = row_rect(0, 0, SECOND_GROUP - 1);
+        assert!(row_rect(0, 0, SECOND_GROUP).origin.y - before.origin.y > ROW);
     }
 
     #[test]
     fn the_arrow_keys_walk_the_rows_and_wrap() {
         let all = [true; ROWS.len()];
         let last = ROWS.len() - 1;
-        assert_eq!(next_row(None, 1, all), Some(0));
-        assert_eq!(next_row(None, -1, all), Some(last));
-        assert_eq!(next_row(Some(0), 1, all), Some(1));
-        assert_eq!(next_row(Some(last), 1, all), Some(0));
-        assert_eq!(next_row(Some(0), -1, all), Some(last));
+        assert_eq!(next_row(None, 1, &all), Some(0));
+        assert_eq!(next_row(None, -1, &all), Some(last));
+        assert_eq!(next_row(Some(0), 1, &all), Some(1));
+        assert_eq!(next_row(Some(last), 1, &all), Some(0));
+        assert_eq!(next_row(Some(0), -1, &all), Some(last));
         // 边框被停用的时候那两个开关点不了：上下键跳过它们。
         let no_borders = [true, false, false, true, true];
-        assert_eq!(next_row(Some(0), 1, no_borders), Some(3));
-        assert_eq!(next_row(Some(3), -1, no_borders), Some(0));
-        assert_eq!(next_row(None, 1, [false; ROWS.len()]), None);
+        assert_eq!(next_row(Some(0), 1, &no_borders), Some(3));
+        assert_eq!(next_row(Some(3), -1, &no_borders), Some(0));
+        assert_eq!(next_row(None, 1, &[false; ROWS.len()]), None);
     }
 
     #[test]

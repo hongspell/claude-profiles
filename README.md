@@ -73,16 +73,45 @@ claude-profiles manager install
 - **用量**：5 小时额度和每周额度各用了百分之几、还有多久重置。数字是 Claude 自己记在数据目录里的，这里只是读出来（不联网），
   所以写着“多久以前的数”；没登录过的 profile 没有。那份数太旧、重置时间已经过了的话，会写 `reset since`（之后已经重置过），
   每周额度还会按 7 天一轮推算下一次（带 `~` 的是推算值）。
+  卡片上还有一句预测：照这个周期到目前为止的平均速度，到重置时大约用到多少（`on pace for 62%`），
+  或者会提前多久用完（`full ~1 d 18 h early`）；刻度上淡淡亮着的几格是同一个意思。
+- **哪个账号余量多**：侧栏每个 profile 右边写着它两个额度里用得多的那个百分数；有两个以上账号有数的时候，
+  余量最多的那个写得醒目，选中它时标题下多一个 `Most headroom`。
 - **快捷键**：点 **Record** 再按一组键（字母、数字、空格要带 `⌘` `⌃` `⌥` 之一，`F1`–`F12` 可以单独用），
   以后在任何程序里按它，都把这个 profile 的 Claude 切到前台。只在它运行着的时候管用；不需要任何隐私权限。
 不装它也行，下面的命令做的是同样的事；`claude-profiles manager` 可以不装直接打开窗口。
 
+设置底下的 **When you work** 是选中的那个 profile 最近 30 天的热力图（星期几的几点钟有 Claude Code 会话在手上），右边是在手时长、提问数和输出的 token；完整的统计见下面。
+
 ![管理界面](assets/manager.png)
 
-每个运行着的 profile 在菜单栏有一个小图标（用的是那份 Claude 自带的菜单栏标志，颜色跟系统菜单栏走；读不到时退回成一个写着名字首字的小框）：**左键点它**打开管理窗口并选中这个 profile，
-**右键（或按住 Control 点）**出一个小面板，里面有边框和名字标签的开关、切到前台、打开管理窗口和退出。
+不管开着几个 profile，菜单栏里只有一个小图标（用的是 Claude 自带的菜单栏标志，颜色跟系统菜单栏走；读不到时退回成一个写着名字首字的小框）。它由先开的那个 profile 放，那个退出后下一个开着的在半分钟内接手。
+**点它**出一个面板：最上面是放图标的那个 profile 和它的提示；中间列出所有账号——各自五小时和每周额度用了多少、多久后重置（照现在的速度撑不到重置就写早多久用完）、这份数是多久之前的，余量最多的那个加粗，**点哪个账号就切到哪个**（没开着就把它开起来）；
+下面是边框和名字标签的开关、切到前台、打开管理窗口和退出。用量是 Claude 自己存在本机的那份，本工具不联网去问。
 
 <img src="assets/menu.png" alt="菜单栏徽标点开的面板" width="272">
+
+### 统计
+
+管理窗口侧栏右下角的 **Statistics**（或 `⌘T`）打开统计窗口，看本机 Claude Code 会话（桌面版的 Code 页、命令行、编辑器插件）的用量。分三页，右上角选时间段（今天、7 天、30 天、全部），页签那一行的右边选看谁的：**All** 是全部加起来，后面每个账号一个，点了就只看它的：
+
+- **Overview**：提问数、会话数、输出和输入的 token、缓存命中、在手时长；每天（今天是每小时）的走势，按账号的颜色叠起来，可以换成看输入、提问数或时长；各个账号、各个模型各占多少。
+- **Activity**：星期几的几点钟在干活的热力图；同时开着 1、2、3、4 个以上会话各有多久；每个 profile 的套餐额度（每周的和五小时的）是怎么涨上去的。
+- **Projects**：各个项目用了多少、在手多久；最近的会话（哪个账号、哪个项目和分支、什么时候、多久、几次提问、写了多少）。
+
+<img src="assets/stats-overview.png" alt="统计：总览" width="520">
+<img src="assets/stats-activity.png" alt="统计：活动" width="520">
+<img src="assets/stats-projects.png" alt="统计：项目" width="520">
+
+数是从哪来的、怎么算的：
+
+- 只读 `~/.claude/projects` 下的会话记录（设了 `CLAUDE_CONFIG_DIR` 就读那里），不联网、不上传。头一回要把所有记录读一遍（几个 G 的话十秒左右），之后只读新长出来的部分；记的账在 `~/Library/Application Support/claude-profiles/stats.index`，删掉它就是重记。
+- **只有 Claude Code 的会话**。普通聊天用了多少 token，本机没有记录。
+- **算在哪个账号头上**：桌面版记着每个 profile 开过哪些会话；新一些的记录里还带着账号的一个记号，同一个记号的会话（比如同一账号在命令行里开的）也算过去。不在任何 profile 里的账号列成 Other account，老记录里看不出账号的列成 Unattributed。
+- **在手时长**：一轮问答之后 10 分钟内算这个会话“在手上”；至少一个会话在手的时间合起来是 Active time，同时两个以上在手的占比是 In parallel。
+- **额度曲线**从装上这个版本、profile 开着的时候才开始记（记在各 profile 目录下的 `limits`），之前的没有。
+- 不算钱：订阅不是按 token 付费的。
+- 键盘：`1` `2` `3` 换页，`←` `→` 换时间段。
 
 键盘和辅助功能：
 
@@ -255,9 +284,11 @@ output and the logs are all in English.
 - **One Dock icon per profile** – a tiny wrapper app you drag into the Dock; clicking it starts the profile or brings it to the front.
 - **A manager window** – see every profile, create, open, quit, recolour and delete with a click (`claude-profiles manager install`).
   It also shows each profile's 5-hour and weekly usage and when each resets (read from Claude's own local files, no network), its size on disk and when it was created.
+  With several accounts it shows which one has the most headroom, and each limit carries a forecast: where it will be at reset at the current pace, or how early it will run out.
 - **A global shortcut per profile** – record a key combination in the manager (or `profile set <name> shortcut ctrl+opt+1`)
   and press it anywhere to bring that profile's Claude to the front. No privacy permission needed.
-- **Menu bar badge** – click it to open the manager on that profile; right-click for a small panel with the border and label switches, Bring to Front and Quit.
+- **One menu bar icon** – however many profiles are open there is a single icon; click it for a panel listing every account's 5-hour and weekly usage, time to reset (or how early it will run out at the current pace) and the age of the data, with the roomiest account in bold. Click an account to switch to it (it is started if it is not running). Below are the border and label switches, Bring to Front and Quit.
+- **Statistics** – a window (`⌘T`) with usage from the Claude Code sessions on this Mac, read from the local transcripts only: prompts, tokens, cache hit rate, time in hand and parallel sessions; a daily trend stacked by account; breakdowns by account, model and project, or one account at a time; a weekday-by-hour heat map (also on each profile's page in the manager); recent sessions; and how each profile's plan limits filled up. No cost figures, nothing leaves the machine.
 - **Tell windows apart** – a coloured window border, a name tag on the border and a native-looking menu bar icon (Claude's own tray glyph, read from the installed app) (each can be turned off). In the Dock and Cmd-Tab each profile's Claude icon carries a dot in the profile's colour.
 - **No wrong-account launches** – after start-up it verifies that Claude really uses the profile's data directory;
   an optional background helper stops copies that were started without the argument (e.g. restored at login) and reopens them correctly.

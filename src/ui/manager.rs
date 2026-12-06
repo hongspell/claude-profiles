@@ -28,19 +28,22 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSRect, NSSize, NSString};
 
+use super::figures::{self, Desk, Figures, Who};
 use super::glow::{GlowButton, Kind};
 use super::theme::{self, Access, Theme, Weight, middle, rect};
+use crate::advise::{self, Pace};
 use crate::bundle::Bundle;
 use crate::look::{self, Look, PALETTE, Shortcut};
 use crate::manager::CLI;
 use crate::procs;
 use crate::profile::{self, NameError, Places, Profile};
+use crate::stats::{self, Owner, Period};
 use crate::tools;
 use crate::usage::{Usage, Window};
 use crate::wrapper;
 
 const WIDTH: f64 = 880.0;
-const HEIGHT: f64 = 552.0;
+const HEIGHT: f64 = 552.0 + CARD_GAP + HEAT_H;
 /// 左边列表那一栏的宽度。
 const SIDE: f64 = 216.0;
 /// 右边详情的左右边界。
@@ -90,6 +93,13 @@ const PREVIEW_H: f64 = 112.0;
 const SET_RIGHT: f64 = RIGHT - PAD - PREVIEW_W - 20.0;
 const SWATCH: f64 = 18.0;
 const SWATCH_STEP: f64 = 28.0;
+/// 设置底下那张“什么时候在用”的卡片：左边是热力图，和上面那几行设置一样宽；
+/// 右边三个数，和上面的预览对齐。
+const HEAT_Y: f64 = SET_Y + SET_H + CARD_GAP;
+const HEAT_H: f64 = 184.0;
+const HEAT_STEP: f64 = 16.0;
+/// 首页的数多久重问一次。
+const HEAT_SECS: u64 = 60;
 /// 小胶囊按钮（Record、Reveal、Delete）的高度。
 const PILL: f64 = 24.0;
 /// 最底下那一行：左边是版本和大小，右边是删除。
@@ -131,6 +141,43 @@ struct Model {
     recording: bool,
     /// 现在是第几分钟。“多久以前”“还有多久”跟着它走：过一分钟就重画一次。
     minute: u64,
+    /// 选中的那个 profile 这三十天什么时候在用。还没数出来就没有。
+    heat: Option<Heat>,
+}
+
+/// 一个 profile 这三十天里用 Claude Code 的情况。
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Heat {
+    /// 星期几、几点钟，各有多少分钟有会话在手上。
+    grid: [[u32; 24]; 7],
+    /// 至少有一个会话在手上的分钟数。
+    active: u64,
+    prompts: u64,
+    output: u64,
+}
+
+impl Heat {
+    /// 右边那三个数：叫什么、多少。
+    fn figures(&self) -> [(&'static str, String); 3] {
+        [
+            ("In hand", stats::span(self.active)),
+            ("Prompts", stats::grouped(self.prompts)),
+            ("Output tokens", stats::compact(self.output)),
+        ]
+    }
+}
+
+/// 卡片右上角的那句话。
+fn heat_note(heat: Option<&Heat>) -> &'static str {
+    match heat {
+        None => "reading the local sessions…",
+        Some(heat) if heat.active == 0 => "no Claude Code sessions from this profile yet",
+        Some(_) => "last 30 days  ·  minutes in hand, by hour",
+    }
+}
+
+fn heat_rect() -> NSRect {
+    rect(LEFT, HEAT_Y, RIGHT - LEFT, HEAT_H)
 }
 
 /// 人做了什么。
@@ -152,6 +199,8 @@ enum Act {
     /// 请选中的那个 profile 的 Claude 退出。
     Quit,
     Create,
+    /// 打开统计窗口。
+    Stats,
     /// 点了快捷键那一行的链接：开始录、取消录，或者清掉已有的。
     Record,
     /// 录的时候按下了一组键。按的是 Esc 就是 `None`：不录了。
@@ -324,6 +373,41 @@ fn keys_of(code: u16, flags: NSEventModifierFlags) -> Shortcut {
 }
 
 /// 两张用量卡片各自的标题、百分数，和这一轮什么时候到头。
+/// 每个账号有多紧（两个额度里用得多的那个），和余量最多的是第几个。
+fn standing(entries: &[Entry]) -> (Vec<Option<u8>>, Option<usize>) {
+    let pressures: Vec<Option<u8>> = entries
+        .iter()
+        .map(|entry| entry.usage.as_ref().and_then(advise::pressure))
+        .collect();
+    let best = advise::roomiest(&pressures);
+    (pressures, best)
+}
+
+/// 第 `card` 张用量卡片（0 是五小时的，1 是每周的）照现在的速度会怎样。
+fn forecast(entry: &Entry, card: usize) -> Option<Pace> {
+    let usage = entry.usage?;
+    let (percent, window, span) = if card == 0 {
+        (
+            usage.five_hour,
+            usage.five_hour_window,
+            advise::FIVE_HOURS_MS,
+        )
+    } else {
+        (usage.weekly, usage.weekly_window, advise::WEEK_MS)
+    };
+    advise::pace(percent?, window, span, usage.at_ms)
+}
+
+fn pace_text(pace: Option<Pace>) -> String {
+    match pace {
+        None => String::new(),
+        Some(Pace::Ends(percent)) => format!("on pace for {percent}%"),
+        Some(Pace::Full { early_ms, .. }) => {
+            format!("full ~{} early", crate::usage::left(0, early_ms))
+        }
+    }
+}
+
 fn usage_cards(entry: &Entry) -> [(&'static str, Option<u8>, Window); 2] {
     let usage = entry.usage;
     let window = |pick: fn(Usage) -> Window| usage.map_or(Window::Unknown, pick);
@@ -399,6 +483,10 @@ fn spoken(model: &Model) -> Vec<(String, NSRect)> {
         if percent.is_some() && !reset.is_empty() {
             value = format!("{value}, {reset}");
         }
+        let pace = pace_text(forecast(entry, index));
+        if !pace.is_empty() {
+            value = format!("{value}, {pace}");
+        }
         said.push((format!("{label}: {value}"), usage_rect(index)));
     }
     let line = |line: usize, width: f64| rect(LEFT + PAD, set_y(line) + 12.0, width, 20.0);
@@ -416,6 +504,18 @@ fn spoken(model: &Model) -> Vec<(String, NSRect)> {
     said.push((
         format!("Data folder: {}", entry.folder.display()),
         line(LINE_FOLDER, across),
+    ));
+    said.push((
+        match model.heat.as_ref().filter(|heat| heat.active > 0) {
+            Some(heat) => {
+                let [(_, active), (_, prompts), (_, output)] = heat.figures();
+                format!(
+                    "When you work, last 30 days: {active} in hand, {prompts} prompts, {output} output tokens"
+                )
+            }
+            None => format!("When you work: {}", heat_note(model.heat.as_ref())),
+        },
+        heat_rect(),
     ));
     let half = (wide - 160.0) / 2.0;
     said.push((
@@ -764,14 +864,6 @@ impl Canvas {
             &small,
             &faint,
         );
-        let hint = "⌘N";
-        theme::write(
-            hint,
-            SIDE - 20.0 - theme::measure(hint, &small).width,
-            HEIGHT - 31.0,
-            &small,
-            &faint,
-        );
 
         let Some(entry) = model.entries.get(model.selected) else {
             theme::avatar(rect(LEFT, 136.0, AVATAR, AVATAR), theme::ACCENT, "");
@@ -860,6 +952,34 @@ impl Canvas {
             );
         }
 
+        // 余量最多的那个账号：状态后面多一个小标签。
+        if standing(&model.entries).1 == Some(model.selected) {
+            let word = "Most headroom";
+            let size = theme::measure(word, &tag_font);
+            let after = match entry.running {
+                Some(pid) => {
+                    let pid = format!("pid {pid}");
+                    9.0 + theme::measure(&pid, &theme::mono(11.0, Weight::Regular)).width + 10.0
+                }
+                None => 8.0,
+            };
+            let chip = rect(
+                tag.origin.x + tag.size.width + after,
+                tag.origin.y,
+                size.width.ceil() + 18.0,
+                20.0,
+            );
+            theme.control().setFill();
+            theme::rounded(chip, 10.0).fill();
+            theme::write(
+                word,
+                chip.origin.x + 9.0,
+                chip.origin.y + (chip.size.height - size.height) / 2.0,
+                &tag_font,
+                &theme.text(),
+            );
+        }
+
         // 用量：两张卡片，大号的数，底下一排刻度。
         let grow = ivars.count.progress().unwrap_or(1.0);
         let now = now_ms();
@@ -869,12 +989,14 @@ impl Canvas {
                 _ => String::new(),
             };
             let reset = reset_text(window, now);
+            let pace = forecast(entry, index);
             draw_usage(
                 &theme,
                 usage_rect(index),
                 label,
                 percent,
-                [&age, &reset],
+                [&age, &reset, &pace_text(pace)],
+                pace,
                 grow,
             );
         }
@@ -927,6 +1049,29 @@ impl Canvas {
         );
         draw_preview(&theme, preview_rect(), entry);
 
+        // 什么时候在用：热力图和上面的设置行一样宽，三个数和预览对齐。
+        let area = heat_rect();
+        card(&theme, area);
+        figures::heading(&theme, area, "When you work", heat_note(model.heat.as_ref()));
+        let empty = Heat::default();
+        let heat = model.heat.as_ref().unwrap_or(&empty);
+        let top = HEAT_Y + 46.0;
+        let step_x = (SET_RIGHT - LEFT - PAD - 38.0) / 24.0;
+        figures::heat_grid(&theme, &heat.grid, LEFT + PAD, top, step_x, HEAT_STEP);
+        let x = preview_rect().origin.x;
+        let quiet = model.heat.as_ref().is_none_or(|heat| heat.active == 0);
+        for (index, (label, value)) in heat.figures().into_iter().enumerate() {
+            let y = top - 3.0 + (index as f64) * 42.0;
+            theme::write(label, x, y, &body(11.0, Weight::Regular), &faint);
+            theme::write(
+                if quiet { "–" } else { &value },
+                x,
+                y + 15.0,
+                &theme::digits(17.0, Weight::Medium),
+                &*if quiet { theme.tertiary() } else { theme.text() },
+            );
+        }
+
         // 最底下：小字，和正在做的事。
         theme::write(
             &footer_text(entry),
@@ -946,7 +1091,7 @@ impl Canvas {
 }
 
 /// 一张卡片的底：比窗口亮一点的面，一圈细边，底下一点点影子。
-fn card(theme: &Theme, area: NSRect) {
+pub(super) fn card(theme: &Theme, area: NSRect) {
     let path = theme::rounded(area, CARD_RADIUS);
     theme::with_shadow(0.2, 2.0, 1.0, || {
         theme.card().setFill();
@@ -964,7 +1109,8 @@ fn draw_usage(
     area: NSRect,
     label: &str,
     percent: Option<u8>,
-    [age, reset]: [&str; 2],
+    [age, reset, ahead]: [&str; 3],
+    pace: Option<Pace>,
     grow: f64,
 ) {
     card(theme, area);
@@ -1015,6 +1161,19 @@ fn draw_usage(
                 &note,
                 &theme.secondary(),
             );
+            // 照现在的速度会怎样：在它上面一行。撑不到重置的话用提醒的颜色。
+            let early = matches!(pace, Some(Pace::Full { .. }));
+            theme::write(
+                ahead,
+                x + wide - theme::measure(ahead, &note).width,
+                y + 33.0 + big.ascender() - note.ascender() - 17.0,
+                &note,
+                &*if early {
+                    theme.tone(theme::WARN)
+                } else {
+                    theme.tertiary()
+                },
+            );
         }
         None => theme::write(
             "No data yet",
@@ -1028,11 +1187,26 @@ fn draw_usage(
     let tick = (wide - gap * ((TICKS - 1) as f64)) / (TICKS as f64);
     let (high, base) = (14.0, y + area.size.height - PAD - 14.0);
     let lit = percent.map_or(0, lit);
+    // 照现在的速度到重置时会用到哪：从亮着的格子往后，淡淡地再亮几格。
+    let (reach, warn) = match pace {
+        Some(Pace::Ends(percent)) => (self::lit(percent), false),
+        Some(Pace::Full { .. }) => (TICKS, true),
+        None => (0, false),
+    };
     for index in 0..TICKS {
         let left = x + (index as f64) * (tick + gap);
         theme.track().setFill();
         theme::rounded(rect(left, base, tick, high), 1.5).fill();
         if index >= lit {
+            if index < reach && grow >= 1.0 {
+                let ghost = if warn {
+                    theme.tone(theme::WARN)
+                } else {
+                    theme.text()
+                };
+                ghost.colorWithAlphaComponent(0.22).setFill();
+                theme::rounded(rect(left, base, tick, high), 1.5).fill();
+            }
             continue;
         }
         // 亮着的格子一格接一格地长出来，每格比前一格晚一点。
@@ -1188,6 +1362,11 @@ define_class!(
             send(&self.ivars().slot, Act::Create);
         }
 
+        #[unsafe(method(stats:))]
+        fn stats(&self, _sender: Option<&AnyObject>) {
+            send(&self.ivars().slot, Act::Stats);
+        }
+
         #[unsafe(method(quit:))]
         fn quit(&self, _sender: Option<&AnyObject>) {
             send(&self.ivars().slot, Act::Quit);
@@ -1263,6 +1442,16 @@ struct Manager {
     delete: Retained<GlowButton>,
     quit: Retained<GlowButton>,
     create: Retained<GlowButton>,
+    /// 侧栏底下打开统计窗口的那个小按钮。留着它，它才在。
+    _stats: Retained<GlowButton>,
+    /// 统计窗口。头一回要它的时候才建。
+    figures: RefCell<Option<Rc<Figures>>>,
+    /// 读会话记录、算统计的那个线程，统计窗口和首页共用。做样子的时候没有：不去读真的记录。
+    desk: Option<Rc<Desk>>,
+    /// 各个 profile 这三十天什么时候在用，按名字记：换一个看的时候先有上回的数。
+    heats: RefCell<HashMap<String, Heat>>,
+    /// 首页上回替谁问的、什么时候问的。
+    heat_asked: RefCell<Option<(String, Instant)>>,
     /// 各个数据目录占了多少地方：在别的线程上数，数完从这条通道送回来。
     sizes: RefCell<HashMap<String, Sized>>,
     counted: (Sender<Counted>, Receiver<Counted>),
@@ -1384,6 +1573,17 @@ impl Manager {
             sel!(create:),
         );
         create.setToolTip(Some(&NSString::from_str("⌘N")));
+        // 侧栏右下角：打开统计窗口。
+        let stats_wide = pill_wide("Statistics");
+        let stats = button(
+            "Statistics",
+            Kind::Link,
+            sel!(stats:),
+            rect(SIDE - 14.0 - stats_wide, HEIGHT - 22.0 - PILL, stats_wide, PILL),
+        );
+        stats.setToolTip(Some(&NSString::from_str(
+            "Usage from the Claude Code sessions on this Mac (⌘T)",
+        )));
         list.addSubview(&create);
         let swatches: Vec<Retained<GlowButton>> = PALETTE
             .iter()
@@ -1427,6 +1627,11 @@ impl Manager {
             delete,
             quit,
             create,
+            _stats: stats,
+            figures: RefCell::new(None),
+            desk: sample.is_none().then(|| Rc::new(Desk::new(&places))),
+            heats: RefCell::new(sample.as_deref().map(sample_heats).unwrap_or_default()),
+            heat_asked: RefCell::new(None),
             sizes: RefCell::new(HashMap::new()),
             counted: std::sync::mpsc::channel(),
             places,
@@ -1438,6 +1643,66 @@ impl Manager {
         *slot.borrow_mut() = Some(manager.clone());
         manager.refresh();
         manager
+    }
+
+    /// 打开统计窗口，已经开着就拿到前面来。
+    fn show_stats(&self) {
+        let Some(desk) = &self.desk else {
+            return;
+        };
+        let figures = self
+            .figures
+            .borrow_mut()
+            .get_or_insert_with(|| Figures::new(self.mtm, desk.clone()))
+            .clone();
+        figures.show();
+    }
+
+    /// 那个线程答回来的：统计窗口的给统计窗口，首页的记到名下。再看首页该不该重问。
+    fn tally(&self, entries: &[Entry], selected: usize) {
+        let Some(desk) = &self.desk else {
+            return;
+        };
+        for answer in desk.answers() {
+            match answer.who {
+                Who::Figures => {
+                    if let Some(figures) = self.figures.borrow().as_ref() {
+                        figures.accept(answer);
+                    }
+                }
+                Who::Home => {
+                    // 问过以后列表变了的话，位置对不上名字：这一回不要，下面会重问。
+                    let Some(Owner::Profile(index)) = answer.only else {
+                        continue;
+                    };
+                    let asked = self.heat_asked.borrow();
+                    let Some((name, _)) = asked.as_ref() else {
+                        continue;
+                    };
+                    if entries.get(index).is_some_and(|entry| &entry.name == name) {
+                        self.heats.borrow_mut().insert(
+                            name.clone(),
+                            Heat {
+                                grid: answer.report.heat,
+                                active: answer.report.active,
+                                prompts: answer.report.total.prompts,
+                                output: answer.report.total.tokens.output,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        let Some(entry) = entries.get(selected) else {
+            return;
+        };
+        let due = self.heat_asked.borrow().as_ref().is_none_or(|(name, at)| {
+            name != &entry.name || at.elapsed().as_secs() >= HEAT_SECS
+        });
+        if due {
+            *self.heat_asked.borrow_mut() = Some((entry.name.clone(), Instant::now()));
+            desk.ask(Who::Home, Period::Month, Some(Owner::Profile(selected)));
+        }
     }
 
     fn entries(&self) -> Vec<Entry> {
@@ -1481,12 +1746,17 @@ impl Manager {
         }
         let recording = self.recording.get();
         self.sync_rows(&entries, selected);
+        self.tally(&entries, selected);
+        let heat = entry
+            .as_ref()
+            .and_then(|entry| self.heats.borrow().get(&entry.name).cloned());
         self.canvas.show(Model {
             entries,
             selected,
             note,
             recording,
             minute: now_ms() / 60_000,
+            heat,
         });
         // 快捷键那一行的小按钮：叫什么跟着状态走，字有多宽就占多宽，靠右。
         let title = record_title(
@@ -1592,15 +1862,25 @@ impl Manager {
             self.list.setFrameSize(wanted);
         }
         self.list.select((!entries.is_empty()).then_some(selected));
+        let (pressures, best) = standing(entries);
         for (index, (row, entry)) in rows.iter().zip(entries).enumerate() {
+            row.set_hint(&pressures[index].map_or_else(String::new, |used| format!("{used}%")));
+            row.set_strong(best == Some(index));
             row.set_name(&entry.name);
             row.set_tint(entry.look.color);
             row.set_live(entry.running.is_some());
             row.set_on(index == selected);
-            row.describe(&match entry.running {
+            let mut said = match entry.running {
                 Some(_) => format!("{}, running", entry.name),
                 None => entry.name.clone(),
-            });
+            };
+            if let Some(used) = pressures[index] {
+                said = format!("{said}, {used}% used");
+            }
+            if best == Some(index) {
+                said.push_str(", most headroom");
+            }
+            row.describe(&said);
         }
         // 选中的换了人：把它滚到看得见的地方。
         let name = entries.get(selected).map(|entry| entry.name.clone());
@@ -1670,6 +1950,7 @@ impl Manager {
             Act::Delete => self.ask_delete(),
             Act::Quit => self.quit_profile(),
             Act::Create => self.ask_create(),
+            Act::Stats => self.show_stats(),
             Act::Record => {
                 if self.recording.get() {
                     self.recording.set(false);
@@ -1993,7 +2274,9 @@ impl Manager {
 
     /// 每半秒一次：看交出去的事、重读、窗口被关了就退出。
     fn tick(self: &Rc<Self>) {
-        if !self.window.isVisible() {
+        // 两个窗口都关了才退出：只留着统计窗口看也行。
+        let charts = self.figures.borrow().as_ref().is_some_and(|figures| figures.visible());
+        if !self.window.isVisible() && !charts {
             self.app.terminate(None);
             return;
         }
@@ -2143,6 +2426,8 @@ fn main_menu(
         &[
             item("Minimize", Some(sel!(performMiniaturize:)), "m"),
             NSMenuItem::separatorItem(mtm),
+            ours("Statistics", sel!(stats:), "t"),
+            NSMenuItem::separatorItem(mtm),
             item("Bring All to Front", Some(sel!(arrangeInFront:)), ""),
         ],
     );
@@ -2196,11 +2481,24 @@ fn samples(count: usize) -> Vec<Entry> {
         folder: PathBuf::from(format!(
             "/Users/me/Library/Application Support/claude-profiles/profiles/{name}/Claude-{name}"
         )),
-        // 在运行的那个有用量，别的没有：两种样子都看得到。
-        usage: running.map(|_| Usage {
+        // 头两个有用量，别的没有：两种样子都看得到，也有的比。
+        usage: match (running, name) {
+            (None, "personal") => Some(Usage {
+                five_hour: Some(12),
+                weekly: Some(31),
+                at_ms: now_ms().saturating_sub(26 * 3_600_000),
+                five_hour_window: Window::Over { next_ms: None },
+                weekly_window: Window::Until {
+                    at_ms: now_ms() + 3 * 24 * 3_600_000,
+                    guessed: false,
+                },
+            }),
+            _ => None,
+        }
+        .or(running.map(|_| Usage {
             five_hour: Some(39),
             weekly: Some(92),
-            at_ms: now_ms().saturating_sub(3 * 3_600_000),
+            at_ms: now_ms().saturating_sub(40 * 60_000),
             five_hour_window: Window::Until {
                 at_ms: now_ms() + 138 * 60_000,
                 guessed: false,
@@ -2209,7 +2507,7 @@ fn samples(count: usize) -> Vec<Entry> {
                 at_ms: now_ms() + (2 * 24 + 4) * 3_600_000 + 60_000,
                 guessed: false,
             },
-        }),
+        })),
         size: String::new(),
     };
     let named = [
@@ -2220,6 +2518,39 @@ fn samples(count: usize) -> Vec<Entry> {
     ];
     let extra = (named.len()..count).map(|index| sample(&format!("client {index}"), index, None));
     named.into_iter().chain(extra).take(count).collect()
+}
+
+/// 做样子的 profile 各自的“什么时候在用”：头一个白天忙，第二个晚上和周末忙，别的没有数。
+fn sample_heats(entries: &[Entry]) -> HashMap<String, Heat> {
+    let shape = |busy: fn(usize, usize) -> u32| {
+        let mut heat = Heat::default();
+        for (day, hours) in heat.grid.iter_mut().enumerate() {
+            for (hour, minutes) in hours.iter_mut().enumerate() {
+                // 掺一点不整齐，别像棋盘。
+                let wobble = ((day * 7 + hour * 13) % 5) as u32;
+                *minutes = busy(day, hour) * (3 + wobble) * 6;
+            }
+        }
+        heat.active = heat.grid.iter().flatten().map(|minutes| u64::from(*minutes)).sum();
+        heat.prompts = heat.active / 3;
+        heat.output = heat.active * 2_150;
+        heat
+    };
+    let office = shape(|day, hour| match (day, hour) {
+        (0..=4, 9..=11 | 14..=17) => 3,
+        (0..=4, 12..=13 | 18..=20) => 1,
+        _ => 0,
+    });
+    let evenings = shape(|day, hour| match (day, hour) {
+        (5..=6, 10..=22) => 2,
+        (0..=4, 20..=23) => 2,
+        _ => 0,
+    });
+    entries
+        .iter()
+        .zip([office, evenings])
+        .map(|(entry, heat)| (entry.name.clone(), heat))
+        .collect()
 }
 
 /// 不弹出来，列出管理窗口交给辅助功能的东西（读屏的人听得到什么、各在哪）。探测用。
@@ -2291,6 +2622,7 @@ mod tests {
             note: "Opening work…".to_owned(),
             recording: false,
             minute: 0,
+            heat: None,
         };
         let said: Vec<String> = spoken(&model).into_iter().map(|(text, _)| text).collect();
         for wanted in [
@@ -2303,6 +2635,7 @@ mod tests {
             "Show",
             "5-hour limit: No data yet",
             "Size: 1.2 GB",
+            "When you work: reading the local sessions…",
             "Version 0.1.0",
             "Opening work…",
         ] {

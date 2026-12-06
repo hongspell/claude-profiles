@@ -37,6 +37,12 @@ pub fn run(words: &[&str]) -> Option<ExitCode> {
             report(done, Path::new(out))
         }
         ["render", "manager", look, out] => render_manager(look, Path::new(out)),
+        ["render", "stats", page, look, out] => {
+            use objc2_app_kit::NSApplicationActivationPolicy;
+            let (mtm, _app) = super::start(NSApplicationActivationPolicy::Accessory)?;
+            let done = super::figures::render(mtm, *look == "dark", page, Path::new(out));
+            report(done, Path::new(out))
+        }
         // 读一个数据目录里的用量，照管理窗口会显示的样子说出来。只读。
         ["usage", folder] => {
             let now = std::time::SystemTime::now()
@@ -48,6 +54,61 @@ pub fn run(words: &[&str]) -> Option<ExitCode> {
                 Some(usage) => println!("{usage:?}\nas of {}", crate::usage::ago(now, usage.at_ms)),
                 None => println!("No usage recorded there"),
             }
+            ExitCode::SUCCESS
+        }
+        // 把一棵目录树里的会话记录记成一本账（存在给的那个文件里），说出用了多久、最近七天的合计。只读记录。
+        ["stats", root, index] => {
+            let started = std::time::Instant::now();
+            let mut book = crate::stats::Index::load(Path::new(index));
+            let loaded = started.elapsed();
+            let mut read = 0;
+            loop {
+                let scan = book.scan(Path::new(root), 1 << 30);
+                read += scan.read;
+                println!("read {} MiB, {} MiB left", read >> 20, scan.left >> 20);
+                if scan.left == 0 {
+                    break;
+                }
+            }
+            let scanned = started.elapsed();
+            if let Err(e) = book.save(Path::new(index)) {
+                println!("can't save the index: {e}");
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            let range = crate::stats::Range {
+                from_s: now.saturating_sub(30 * 86_400),
+                to_s: now,
+                zone_s: super::zone_secs(),
+                bar_s: 86_400,
+            };
+            let report = book.report(range, &crate::stats::Binding::default(), None);
+            println!(
+                "load {loaded:?}, scan {:?}, save+report {:?}",
+                scanned - loaded,
+                started.elapsed() - scanned
+            );
+            println!("span {:?}", book.span());
+            println!(
+                "7 days: {:?}\nactive {} parallel {} peak {}",
+                report.total, report.active, report.parallel, report.peak
+            );
+            for (owner, sum) in &report.owners {
+                println!("{owner:?}: out {} prompts {}", sum.tokens.output, sum.prompts);
+            }
+            for (model, sum) in &report.models {
+                println!("{model}: out {} replies {}", sum.tokens.output, sum.replies);
+            }
+            for bar in &report.bars {
+                println!(
+                    "bar {}: out {} active {}",
+                    crate::ffi::local_time_at(bar.local_s - range.zone_s),
+                    bar.by_owner.iter().map(|sum| sum.tokens.output).sum::<u64>(),
+                    bar.active
+                );
+            }
+            println!("projects {} sessions {}", report.projects.len(), report.sessions.len());
             ExitCode::SUCCESS
         }
         ["render", "tagged", original, color, out] => {
@@ -89,6 +150,9 @@ pub fn run(words: &[&str]) -> Option<ExitCode> {
                     super::manager::spoken_tree(mtm, sample_count(what))
                 }
                 "menu" => status::spoken_tree(mtm),
+                "stats-overview" | "stats-activity" | "stats-projects" => {
+                    super::figures::spoken_tree(mtm, what.trim_start_matches("stats-"))
+                }
                 _ => return None,
             };
             for line in lines {

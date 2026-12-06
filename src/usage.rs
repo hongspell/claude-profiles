@@ -423,7 +423,7 @@ fn limits(text: &str) -> Option<Limits> {
 }
 
 /// `2026-11-19T14:00:00.181046+00:00` 这样的时刻换成 Unix 毫秒。秒以下的不要。
-fn iso_ms(text: &str) -> Option<u64> {
+pub fn iso_ms(text: &str) -> Option<u64> {
     let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
     let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
     let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);

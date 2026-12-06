@@ -108,8 +108,13 @@ pub struct Ivars {
     toggle: Cell<bool>,
     /// 面板行：字是红的（“退出”）。
     grave: Cell<bool>,
-    /// 菜单行右边的一行小字（那一行的快捷键）。
+    /// 菜单行右边的一行小字（那一行的快捷键）；列表行右边的小字（这个账号用了百分之几）。
     hint: RefCell<String>,
+    /// 列表行：右边的小字写得醒目一点（余量最多的那个账号）。
+    strong: Cell<bool>,
+    /// 面板行：这一行是一个账号——左边画头像，名字下面多一行小字（[`GlowButton::set_detail`]）。
+    face: Cell<bool>,
+    detail: RefCell<String>,
     /// 读屏念的话。没设就念标题。
     spoken: RefCell<Option<String>>,
 }
@@ -336,6 +341,9 @@ impl GlowButton {
             toggle: Cell::new(false),
             grave: Cell::new(false),
             hint: RefCell::new(String::new()),
+            strong: Cell::new(false),
+            face: Cell::new(false),
+            detail: RefCell::new(String::new()),
             spoken: RefCell::new(None),
         });
         let outer = theme::inset(frame, -kind.margin());
@@ -431,7 +439,28 @@ impl GlowButton {
         }
     }
 
-    /// 菜单行右边写一行小字（空的就是不写）。
+    /// 面板行当“一个账号”用：左边画头像，在运行的话名字后面一个绿点。
+    pub fn set_face(&self, face: bool) {
+        if self.ivars().face.replace(face) != face {
+            NSView::setNeedsDisplay(self, true);
+        }
+    }
+
+    /// 账号行名字下面的一行小字。
+    pub fn set_detail(&self, detail: &str) {
+        if *self.ivars().detail.borrow() != detail {
+            detail.clone_into(&mut self.ivars().detail.borrow_mut());
+            NSView::setNeedsDisplay(self, true);
+        }
+    }
+
+    pub fn set_strong(&self, strong: bool) {
+        if self.ivars().strong.replace(strong) != strong {
+            NSView::setNeedsDisplay(self, true);
+        }
+    }
+
+    /// 菜单行、列表行右边写一行小字（空的就是不写）。
     pub fn set_hint(&self, hint: &str) {
         if *self.ivars().hint.borrow() != hint {
             hint.clone_into(&mut self.ivars().hint.borrow_mut());
@@ -769,6 +798,10 @@ impl GlowButton {
                         .setFill();
                     self.outline().fill();
                 }
+                if ivars.face.get() {
+                    self.draw_account(&theme, shape, &title);
+                    return;
+                }
                 let ink = if !enabled {
                     theme.tertiary()
                 } else if ivars.grave.get() {
@@ -838,6 +871,56 @@ impl GlowButton {
         });
     }
 
+    /// 面板里的一个账号：头像、名字（在运行的话后面一个绿点）、右边两个额度各用了多少，下面一行小字。
+    /// `grave` 借来表示“照现在的速度撑不到重置”：那行小字用提醒的颜色。
+    fn draw_account(&self, theme: &Theme, shape: NSRect, title: &str) {
+        let ivars = self.ivars();
+        let (x, y) = (shape.origin.x, shape.origin.y);
+        theme::avatar(
+            theme::rect(x + 10.0, y + 8.0, 22.0, 22.0),
+            ivars.tint.get(),
+            title,
+        );
+        let font = theme::font(13.0, Weight::Medium, false);
+        let name = theme::middle(title, 14);
+        theme::write(&name, x + 42.0, y + 4.0, &font, &theme.text());
+        if ivars.live.get() {
+            theme::solid(theme::LIVE, 1.0).setFill();
+            NSBezierPath::bezierPathWithOvalInRect(theme::rect(
+                x + 42.0 + theme::measure(&name, &font).width + 7.0,
+                y + 10.0,
+                6.0,
+                6.0,
+            ))
+            .fill();
+        }
+        let hint = ivars.hint.borrow();
+        let digits = theme::digits(11.0, Weight::Medium);
+        theme::write(
+            &hint,
+            x + shape.size.width - 12.0 - theme::measure(&hint, &digits).width,
+            y + 6.0,
+            &digits,
+            &*if ivars.strong.get() {
+                theme.text()
+            } else {
+                theme.secondary()
+            },
+        );
+        let detail = ivars.detail.borrow();
+        theme::write(
+            &detail,
+            x + 42.0,
+            y + 21.0,
+            &theme::font(10.5, Weight::Regular, false),
+            &*if ivars.grave.get() {
+                theme.tone(theme::WARN)
+            } else {
+                theme.tertiary()
+            },
+        );
+    }
+
     fn draw_row(&self, theme: &Theme, shape: NSRect, chosen: bool, level: f64, title: &str) {
         let ivars = self.ivars();
         // 选中的那块底色由列表垫在下面（它会从上一行滑过来），这里只管鼠标停着时的那一层。
@@ -865,6 +948,24 @@ impl GlowButton {
             &font,
             &ink,
         );
+        // 这个账号两个额度里用得多的那个：小字，靠右，给绿点留着位置。余量最多的那个写得醒目一点。
+        let hint = ivars.hint.borrow();
+        if !hint.is_empty() {
+            let small = theme::digits(11.0, Weight::Medium);
+            let size = theme::measure(&hint, &small);
+            let ink = if ivars.strong.get() {
+                theme.text()
+            } else {
+                theme.tertiary()
+            };
+            theme::write(
+                &hint,
+                shape.origin.x + shape.size.width - 26.0 - size.width,
+                middle - size.height / 2.0,
+                &small,
+                &ink,
+            );
+        }
         // 在运行的，右边一个绿点。
         if ivars.live.get() {
             theme::solid(theme::LIVE, 1.0).setFill();
