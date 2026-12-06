@@ -66,8 +66,12 @@ claude-profiles manager install
 ```
 
 会在 `~/Applications/Claude Profiles/` 里生成 `Claude Profiles.app`，双击打开（也可以拖进 Dock）。
-左边是 profile 列表，右边是选中那个的状态、两张用量卡片、颜色、三个显示开关、快捷键和数据目录，
-旁边一小块预览照着现在的设置画出窗口边框、名字标签和菜单栏徽标的样子；最底下一行小字是版本、占用大小和创建日期。
+左边是 profile 列表，右边是选中那个的状态、两张用量卡片，下面是这个账号最近 30 天用 Claude Code 的情况；
+最底下一行小字是版本、占用大小和创建日期。
+
+颜色、三个显示开关、快捷键和数据目录收在 **Settings** 那一行里：收着的时候右边写着现在设的是什么，点一下往上展开，再点收回去。
+展开后旁边一小块预览照着现在的设置画出窗口边框、名字标签和菜单栏徽标的样子。
+这个账号 30 天里一次 Claude Code 都没用过的话，那两张卡片换成一句话，Settings 紧跟在它下面。
 列表末尾的 **New profile** 新建，**Open / Bring to Front** 启动或切到前台，**Quit** 请它退出，**Delete profile…** 删除（可以选连数据一起删）。
 
 - **用量**：5 小时额度和每周额度各用了百分之几、还有多久重置。数字是 Claude 自己记在数据目录里的，这里只是读出来（不联网），
@@ -81,9 +85,12 @@ claude-profiles manager install
   以后在任何程序里按它，都把这个 profile 的 Claude 切到前台。只在它运行着的时候管用；不需要任何隐私权限。
 不装它也行，下面的命令做的是同样的事；`claude-profiles manager` 可以不装直接打开窗口。
 
-设置底下的 **When you work** 是选中的那个 profile 最近 30 天的热力图（星期几的几点钟有 Claude Code 会话在手上），右边是在手时长、提问数和输出的 token；完整的统计见下面。
+用量底下的两张卡片是选中的那个 profile 的账号最近 30 天用 Claude Code 的情况，用它自己的颜色画：**Claude Code** 是在手时长、提问数、会话数、输出的 token，和每天一根的柱子；
+**When you work** 是星期几的几点钟有会话在手上的热力图，右边是用得最多的三个模型。完整的统计见下面。
 
 ![管理界面](assets/manager.png)
+
+<img src="assets/manager-settings.png" alt="管理界面：展开设置" width="440">
 
 不管开着几个 profile，菜单栏里只有一个小图标（用的是 Claude 自带的菜单栏标志，颜色跟系统菜单栏走；读不到时退回成一个写着名字首字的小框）。它由先开的那个 profile 放，那个退出后下一个开着的在半分钟内接手。
 **点它**出一个面板：最上面是放图标的那个 profile 和它的提示；中间列出所有账号——各自五小时和每周额度用了多少、多久后重置（照现在的速度撑不到重置就写早多久用完）、这份数是多久之前的，余量最多的那个加粗，**点哪个账号就切到哪个**（没开着就把它开起来）；
@@ -107,7 +114,7 @@ claude-profiles manager install
 
 - 只读 `~/.claude/projects` 下的会话记录（设了 `CLAUDE_CONFIG_DIR` 就读那里），不联网、不上传。头一回要把所有记录读一遍（几个 G 的话十秒左右），之后只读新长出来的部分；记的账在 `~/Library/Application Support/claude-profiles/stats.index`，删掉它就是重记。
 - **只有 Claude Code 的会话**。普通聊天用了多少 token，本机没有记录。
-- **算在哪个账号头上**：桌面版记着每个 profile 开过哪些会话；新一些的记录里还带着账号的一个记号，同一个记号的会话（比如同一账号在命令行里开的）也算过去。不在任何 profile 里的账号列成 Other account，老记录里看不出账号的列成 Unattributed。
+- **算在哪个账号头上**：统计是按账号分的。桌面版记着每个数据目录里登的是哪个账号、开过哪些会话；同一个账号在这台机器上别的 Claude 数据目录里开的会话（没用 profile 开的那个 Claude、别的启动器建的 `~/Library/Application Support/Claude-*`，只读它们的会话清单）也算给登着这个账号的 profile。新一些的记录里还带着账号的一个记号，同一个记号的会话（比如同一账号在命令行里开的）也算过去。不在任何 profile 里的账号列成 Other account，老记录里看不出账号的列成 Unattributed。
 - **在手时长**：一轮问答之后 10 分钟内算这个会话“在手上”；至少一个会话在手的时间合起来是 Active time，同时两个以上在手的占比是 In parallel。
 - **额度曲线**从装上这个版本、profile 开着的时候才开始记（记在各 profile 目录下的 `limits`），之前的没有。
 - 不算钱：订阅不是按 token 付费的。
@@ -288,7 +295,7 @@ output and the logs are all in English.
 - **A global shortcut per profile** – record a key combination in the manager (or `profile set <name> shortcut ctrl+opt+1`)
   and press it anywhere to bring that profile's Claude to the front. No privacy permission needed.
 - **One menu bar icon** – however many profiles are open there is a single icon; click it for a panel listing every account's 5-hour and weekly usage, time to reset (or how early it will run out at the current pace) and the age of the data, with the roomiest account in bold. Click an account to switch to it (it is started if it is not running). Below are the border and label switches, Bring to Front and Quit.
-- **Statistics** – a window (`⌘T`) with usage from the Claude Code sessions on this Mac, read from the local transcripts only: prompts, tokens, cache hit rate, time in hand and parallel sessions; a daily trend stacked by account; breakdowns by account, model and project, or one account at a time; a weekday-by-hour heat map (also on each profile's page in the manager); recent sessions; and how each profile's plan limits filled up. No cost figures, nothing leaves the machine.
+- **Statistics** – a window (`⌘T`) with usage from the Claude Code sessions on this Mac, read from the local transcripts only: prompts, tokens, cache hit rate, time in hand and parallel sessions; a daily trend stacked by account; breakdowns by account, model and project, or one account at a time; a weekday-by-hour heat map (each profile's page in the manager shows its own account's last 30 days); recent sessions; and how each profile's plan limits filled up. No cost figures, nothing leaves the machine.
 - **Tell windows apart** – a coloured window border, a name tag on the border and a native-looking menu bar icon (Claude's own tray glyph, read from the installed app) (each can be turned off). In the Dock and Cmd-Tab each profile's Claude icon carries a dot in the profile's colour.
 - **No wrong-account launches** – after start-up it verifies that Claude really uses the profile's data directory;
   an optional background helper stops copies that were started without the argument (e.g. restored at login) and reopens them correctly.

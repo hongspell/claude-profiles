@@ -22,11 +22,11 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceCustomization,
     NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy,
-    NSBackingStoreType, NSBezierPath, NSButton, NSControlStateValueOn, NSEvent,
+    NSBackingStoreType, NSBezierPath, NSButton, NSLineCapStyle, NSLineJoinStyle, NSControlStateValueOn, NSEvent,
     NSEventModifierFlags, NSGraphicsContext, NSMenu, NSMenuItem, NSResponder, NSRunningApplication,
     NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSRect, NSSize, NSString};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use super::figures::{self, Desk, Figures, Who};
 use super::glow::{GlowButton, Kind};
@@ -43,7 +43,7 @@ use crate::usage::{Usage, Window};
 use crate::wrapper;
 
 const WIDTH: f64 = 880.0;
-const HEIGHT: f64 = 552.0 + CARD_GAP + HEAT_H;
+const HEIGHT: f64 = 740.0;
 /// 左边列表那一栏的宽度。
 const SIDE: f64 = 216.0;
 /// 右边详情的左右边界。
@@ -75,8 +75,8 @@ const PAD: f64 = 16.0;
 const TICKS: usize = 30;
 /// 换了一个 profile 看的时候，用量的数从零数上去用多久。
 const COUNT_SECS: f64 = 0.62;
-/// 设置卡片：一行一行的，行与行之间一道细线；右边是一小块预览。
-const SET_Y: f64 = USAGE_Y + USAGE_H + 18.0;
+/// 设置卡片打开以后：一行一行的，行与行之间一道细线；右边是一小块预览。
+const SET_Y: f64 = HEAT_Y + FOLD_H;
 const SET_STEP: f64 = 44.0;
 const SET_LINES: usize = 4;
 const SET_H: f64 = 8.0 + SET_STEP * SET_LINES as f64;
@@ -93,11 +93,27 @@ const PREVIEW_H: f64 = 112.0;
 const SET_RIGHT: f64 = RIGHT - PAD - PREVIEW_W - 20.0;
 const SWATCH: f64 = 18.0;
 const SWATCH_STEP: f64 = 28.0;
-/// 设置底下那张“什么时候在用”的卡片：左边是热力图，和上面那几行设置一样宽；
-/// 右边三个数，和上面的预览对齐。
-const HEAT_Y: f64 = SET_Y + SET_H + CARD_GAP;
-const HEAT_H: f64 = 184.0;
-const HEAT_STEP: f64 = 16.0;
+/// 用量底下：这个账号三十天里用 Claude Code 的情况。四个数，底下每天一根柱子。
+const CODE_Y: f64 = USAGE_Y + USAGE_H + CARD_GAP;
+const CODE_H: f64 = 190.0;
+/// 再往下：星期几的几点钟在用（和打开的设置行一样宽），右边是用得最多的几个模型（和预览对齐）。
+const HEAT_Y: f64 = CODE_Y + CODE_H + CARD_GAP;
+const HEAT_H: f64 = FOLD_BOTTOM - FOLD_H - CARD_GAP - HEAT_Y;
+const HEAT_STEP: f64 = 15.0;
+/// 首页上列几个模型。
+const TOP_MODELS: usize = 3;
+/// 设置：平时收成最底下的一行，点一下往上长开，正好盖住上面那张卡片；再点收回去。
+const FOLD_H: f64 = 40.0;
+const FOLD_BOTTOM: f64 = HEAT_Y + FOLD_H + SET_H;
+/// 长开、收回用多久。
+const FOLD_SECS: f64 = theme::MEDIUM;
+/// 长到多开，里面的控件才开始显出来。
+const FOLD_SHOWS: f64 = 0.6;
+// 收着的那一行和最底下“正在做的事”那行字不打架。
+const _: () = assert!(FOLD_BOTTOM + 8.0 <= FOOT_Y - 26.0);
+/// 这个账号三十天里一次都没用过：两张卡片换成一张矮的，只说这件事；设置紧跟在它底下，往下长开。
+const QUIET_H: f64 = 76.0;
+const QUIET_Y: f64 = CODE_Y + QUIET_H + CARD_GAP;
 /// 首页的数多久重问一次。
 const HEAT_SECS: u64 = 60;
 /// 小胶囊按钮（Record、Reveal、Delete）的高度。
@@ -141,43 +157,175 @@ struct Model {
     recording: bool,
     /// 现在是第几分钟。“多久以前”“还有多久”跟着它走：过一分钟就重画一次。
     minute: u64,
-    /// 选中的那个 profile 这三十天什么时候在用。还没数出来就没有。
-    heat: Option<Heat>,
+    /// 选中的那个 profile 的账号这三十天用 Claude Code 的情况。还没数出来就没有。
+    recent: Option<Recent>,
+    /// 设置开了多少：0 是收着的一行，1 是全开。
+    fold: f64,
 }
 
-/// 一个 profile 这三十天里用 Claude Code 的情况。
+impl Model {
+    /// 数出来了，而且选中的这个账号三十天里一次都没用过。
+    fn quiet(&self) -> bool {
+        self.recent.as_ref().is_some_and(Recent::quiet)
+    }
+}
+
+/// 一个账号这三十天里用 Claude Code 的情况。
 #[derive(Debug, Clone, PartialEq, Default)]
-struct Heat {
+struct Recent {
     /// 星期几、几点钟，各有多少分钟有会话在手上。
     grid: [[u32; 24]; 7],
-    /// 至少有一个会话在手上的分钟数。
+    /// 至少有一个会话在手上的分钟数，和其中同时有两个以上的。
     active: u64,
+    parallel: u64,
     prompts: u64,
+    replies: u64,
+    sessions: u64,
+    projects: u64,
     output: u64,
+    /// 每天写了多少 token，早的在前；头一天是哪天（本地的钟面，秒）。
+    days: Vec<u64>,
+    first_day: i64,
+    /// 用得最多的几个模型，各写了多少 token。
+    models: Vec<(String, u64)>,
 }
 
-impl Heat {
-    /// 右边那三个数：叫什么、多少。
-    fn figures(&self) -> [(&'static str, String); 3] {
+impl Recent {
+    fn of(report: &stats::Report) -> Self {
+        Self {
+            grid: report.heat,
+            active: report.active,
+            parallel: report.parallel,
+            prompts: report.total.prompts,
+            replies: report.total.replies,
+            sessions: report.total.sessions,
+            projects: report.projects.len() as u64,
+            output: report.total.tokens.output,
+            days: report
+                .bars
+                .iter()
+                .map(|bar| bar.by_owner.iter().map(|sum| sum.tokens.output).sum())
+                .collect(),
+            first_day: report.bars.first().map_or(0, |bar| bar.local_s),
+            models: report
+                .models
+                .iter()
+                .take(TOP_MODELS)
+                .map(|(name, sum)| {
+                    let name = name.strip_prefix("claude-").unwrap_or(name);
+                    (middle(name, 16), sum.tokens.output)
+                })
+                .collect(),
+        }
+    }
+
+    /// 一点都没用过。
+    fn quiet(&self) -> bool {
+        self.active == 0 && self.output == 0
+    }
+
+    /// 那四个数：叫什么、多少、底下的小字。
+    fn figures(&self) -> [(&'static str, String, String); 4] {
+        let share = (self.parallel * 100).checked_div(self.active).unwrap_or(0);
         [
-            ("In hand", stats::span(self.active)),
-            ("Prompts", stats::grouped(self.prompts)),
-            ("Output tokens", stats::compact(self.output)),
+            ("Active time", stats::span(self.active), format!("{share}% in parallel")),
+            (
+                "Prompts",
+                stats::grouped(self.prompts),
+                stats::counted(self.replies, "reply", "replies"),
+            ),
+            (
+                "Sessions",
+                stats::grouped(self.sessions),
+                stats::counted(self.projects, "project", "projects"),
+            ),
+            ("Output", stats::compact(self.output), "tokens written".to_owned()),
         ]
+    }
+
+    /// 柱子底下的三个日子：头一天、中间、最后一天，各在第几根柱子底下。
+    fn dates(&self) -> Vec<(usize, String)> {
+        let last = self.days.len().saturating_sub(1);
+        let mut marks = vec![0, last / 2, last];
+        marks.dedup();
+        marks
+            .into_iter()
+            .map(|day| (day, stats::day_text(self.first_day + day as i64 * 86_400)))
+            .collect()
     }
 }
 
 /// 卡片右上角的那句话。
-fn heat_note(heat: Option<&Heat>) -> &'static str {
-    match heat {
+fn recent_note(recent: Option<&Recent>) -> &'static str {
+    match recent {
         None => "reading the local sessions…",
-        Some(heat) if heat.active == 0 => "no Claude Code sessions from this profile yet",
-        Some(_) => "last 30 days  ·  minutes in hand, by hour",
+        Some(recent) if recent.quiet() => "no sessions from this account in the last 30 days",
+        Some(_) => "last 30 days  ·  this account on this Mac",
     }
+}
+
+/// 设置开到 `fold` 的时候，“Settings”那一行在哪。
+fn fold_head(fold: f64, quiet: bool) -> NSRect {
+    let area = fold_rect(fold, quiet);
+    rect(area.origin.x, area.origin.y, area.size.width, FOLD_H)
+}
+
+fn code_rect() -> NSRect {
+    rect(LEFT, CODE_Y, RIGHT - LEFT, CODE_H)
 }
 
 fn heat_rect() -> NSRect {
     rect(LEFT, HEAT_Y, RIGHT - LEFT, HEAT_H)
+}
+
+/// 设置那张卡片开到 `fold` 的时候占哪块地方。平时底边不动、往上长（盖住上面那张卡片）；
+/// `quiet`（没有数可看）的时候它紧跟在那张矮卡片底下，上沿不动、往下长。
+fn fold_rect(fold: f64, quiet: bool) -> NSRect {
+    let grown = fold.clamp(0.0, 1.0) * SET_H;
+    let top = if quiet {
+        QUIET_Y
+    } else {
+        FOLD_BOTTOM - FOLD_H - grown
+    };
+    rect(LEFT, top, RIGHT - LEFT, FOLD_H + grown)
+}
+
+/// 设置全开的时候，里面那几行从哪开始。
+fn set_top(quiet: bool) -> f64 {
+    if quiet { QUIET_Y + FOLD_H } else { SET_Y }
+}
+
+fn quiet_rect() -> NSRect {
+    rect(LEFT, CODE_Y, RIGHT - LEFT, QUIET_H)
+}
+
+const QUIET_TEXT: &str = "No Claude Code sessions from this account in the last 30 days.";
+
+/// 设置收着的时候，那一行右边写的：现在是什么颜色、显示哪几样、快捷键是什么。
+fn fold_summary(look: &Look) -> String {
+    let color = PALETTE
+        .iter()
+        .find(|(_, color)| *color == look.color)
+        .map_or("custom", |(name, _)| name);
+    // 颜色的名字是小写的：放在句首，头一个字母大写。
+    let mut letters = color.chars();
+    let color: String = letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default();
+    let shown: Vec<&str> = [(look.border, "Border"), (look.label, "Label"), (look.menu, "Menu bar")]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+    let shown = if shown.is_empty() {
+        "Nothing shown".to_owned()
+    } else {
+        shown.join(", ")
+    };
+    let keys = look
+        .shortcut
+        .map_or_else(|| "No shortcut".to_owned(), |keys| keys.symbols());
+    format!("{color}  ·  {shown}  ·  {keys}")
 }
 
 /// 人做了什么。
@@ -201,6 +349,8 @@ enum Act {
     Create,
     /// 打开统计窗口。
     Stats,
+    /// 点了“Settings”那一行：开着就收起来，收着就打开。
+    Fold,
     /// 点了快捷键那一行的链接：开始录、取消录，或者清掉已有的。
     Record,
     /// 录的时候按下了一组键。按的是 Esc 就是 `None`：不录了。
@@ -218,14 +368,14 @@ fn row_rect(index: usize) -> NSRect {
 }
 
 /// 设置卡片里第几行的上沿。
-fn set_y(line: usize) -> f64 {
-    SET_Y + 4.0 + (line as f64) * SET_STEP
+fn set_y(line: usize, quiet: bool) -> f64 {
+    set_top(quiet) + 4.0 + (line as f64) * SET_STEP
 }
 
-fn swatch_rect(index: usize) -> NSRect {
+fn swatch_rect(index: usize, quiet: bool) -> NSRect {
     rect(
         VALUE + (index as f64) * SWATCH_STEP,
-        set_y(LINE_COLOR) + (SET_STEP - SWATCH) / 2.0,
+        set_y(LINE_COLOR, quiet) + (SET_STEP - SWATCH) / 2.0,
         SWATCH,
         SWATCH,
     )
@@ -243,12 +393,29 @@ fn usage_rect(index: usize) -> NSRect {
 }
 
 /// 设置卡片右边那块预览。
-fn preview_rect() -> NSRect {
+fn preview_rect(quiet: bool) -> NSRect {
     rect(
         RIGHT - PAD - PREVIEW_W,
-        SET_Y + (SET_H - PREVIEW_H) / 2.0,
+        set_top(quiet) + (SET_H - PREVIEW_H) / 2.0,
         PREVIEW_W,
         PREVIEW_H,
+    )
+}
+
+/// 三个显示开关各在哪：从左数第几个。
+fn switch_rect(slot: usize, quiet: bool) -> NSRect {
+    let (x, width) = [(0.0, 84.0), (92.0, 78.0), (178.0, 100.0)][slot.min(2)];
+    rect(VALUE + x, set_y(LINE_SHOW, quiet) + 7.0, width, 30.0)
+}
+
+/// 设置里某一行右边的小胶囊按钮：字有多宽就占多宽，靠着那一行的右边。
+fn pill_rect(title: &str, line: usize, quiet: bool) -> NSRect {
+    let wide = pill_wide(title);
+    rect(
+        SET_RIGHT - wide,
+        set_y(line, quiet) + (SET_STEP - PILL) / 2.0,
+        wide,
+        PILL,
     )
 }
 
@@ -489,34 +656,71 @@ fn spoken(model: &Model) -> Vec<(String, NSRect)> {
         }
         said.push((format!("{label}: {value}"), usage_rect(index)));
     }
-    let line = |line: usize, width: f64| rect(LEFT + PAD, set_y(line) + 12.0, width, 20.0);
-    said.push(("Color".to_owned(), line(LINE_COLOR, 70.0)));
-    said.push(("Show".to_owned(), line(LINE_SHOW, 70.0)));
-    let across = SET_RIGHT - LEFT - PAD;
-    said.push((
-        format!(
-            "Shortcut: {}",
-            shortcut_text(entry.look.shortcut, model.recording).replace("  ·  ", ", ")
-        ),
-        line(LINE_SHORTCUT, across),
-    ));
-    // 数据目录念全的，不念中间省掉的那种。
-    said.push((
-        format!("Data folder: {}", entry.folder.display()),
-        line(LINE_FOLDER, across),
-    ));
-    said.push((
-        match model.heat.as_ref().filter(|heat| heat.active > 0) {
-            Some(heat) => {
-                let [(_, active), (_, prompts), (_, output)] = heat.figures();
-                format!(
-                    "When you work, last 30 days: {active} in hand, {prompts} prompts, {output} output tokens"
-                )
-            }
-            None => format!("When you work: {}", heat_note(model.heat.as_ref())),
-        },
-        heat_rect(),
-    ));
+    let quiet = model.quiet();
+    let recent = model.recent.as_ref().filter(|recent| !recent.quiet());
+    if quiet {
+        said.push((format!("Claude Code: {QUIET_TEXT}"), quiet_rect()));
+    } else {
+        said.push((
+            match recent {
+                Some(recent) => {
+                    let said: Vec<String> = recent
+                        .figures()
+                        .into_iter()
+                        .map(|(label, value, extra)| format!("{label} {value}, {extra}"))
+                        .collect();
+                    format!("Claude Code, last 30 days: {}", said.join("; "))
+                }
+                None => format!("Claude Code: {}", recent_note(model.recent.as_ref())),
+            },
+            code_rect(),
+        ));
+    }
+    // 设置全开的时候，底下那张卡片被盖住了：不念。
+    if model.fold < 1.0 && !quiet {
+        let models: Vec<String> = recent
+            .map(|recent| {
+                recent
+                    .models
+                    .iter()
+                    .map(|(name, output)| format!("{name} {}", stats::compact(*output)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        said.push((
+            if models.is_empty() {
+                "When you work, by weekday and hour".to_owned()
+            } else {
+                format!("When you work, by weekday and hour. Top models: {}", models.join(", "))
+            },
+            heat_rect(),
+        ));
+    }
+    let head = fold_rect(model.fold, quiet);
+    if model.fold < 1.0 {
+        said.push((
+            format!("Settings: {}", fold_summary(&entry.look).replace("  ·  ", ", ")),
+            rect(head.origin.x, head.origin.y, head.size.width, FOLD_H),
+        ));
+    } else {
+        let line = |line: usize, width: f64| rect(LEFT + PAD, set_y(line, quiet) + 12.0, width, 20.0);
+        said.push(("Settings".to_owned(), rect(LEFT + PAD, head.origin.y + 10.0, 120.0, 20.0)));
+        said.push(("Color".to_owned(), line(LINE_COLOR, 70.0)));
+        said.push(("Show".to_owned(), line(LINE_SHOW, 70.0)));
+        let across = SET_RIGHT - LEFT - PAD;
+        said.push((
+            format!(
+                "Shortcut: {}",
+                shortcut_text(entry.look.shortcut, model.recording).replace("  ·  ", ", ")
+            ),
+            line(LINE_SHORTCUT, across),
+        ));
+        // 数据目录念全的，不念中间省掉的那种。
+        said.push((
+            format!("Data folder: {}", entry.folder.display()),
+            line(LINE_FOLDER, across),
+        ));
+    }
     let half = (wide - 160.0) / 2.0;
     said.push((
         format!("Claude: {}", entry.version),
@@ -791,6 +995,15 @@ impl Canvas {
         true
     }
 
+    /// 设置开了多少。别的不动。
+    fn fold(&self, fold: f64) {
+        let mut model = self.ivars().model.borrow_mut();
+        if model.fold != fold {
+            model.fold = fold;
+            self.setNeedsDisplay(true);
+        }
+    }
+
     /// 换成新的内容。没变就不重画。
     fn show(&self, model: Model) {
         let ivars = self.ivars();
@@ -1002,22 +1215,82 @@ impl Canvas {
         }
 
         // 设置：一行一行的，行与行之间一道细线。色块、开关、小按钮是真的控件，盖在上面。
-        card(&theme, rect(LEFT, SET_Y, RIGHT - LEFT, SET_H));
+        let quiet = model.quiet();
+        draw_recent(&theme, model.recent.as_ref(), entry.look.color, model.fold < 1.0);
+        let fold = model.fold.clamp(0.0, 1.0);
+        let area = fold_rect(fold, quiet);
+        card(&theme, area);
+        // 那一行：一个尖角（开了就朝下）、“Settings”，收着的时候右边写着现在设的是什么。
+        let turn = fold * std::f64::consts::FRAC_PI_2;
+        let (cx, cy) = (LEFT + PAD + 4.0, area.origin.y + FOLD_H / 2.0);
+        let arrow = NSBezierPath::bezierPath();
+        for (index, (x, y)) in [(-2.0, -4.5), (2.5, 0.0), (-2.0, 4.5)].into_iter().enumerate() {
+            let at = NSPoint::new(
+                cx + x * turn.cos() - y * turn.sin(),
+                cy + x * turn.sin() + y * turn.cos(),
+            );
+            if index == 0 {
+                arrow.moveToPoint(at);
+            } else {
+                arrow.lineToPoint(at);
+            }
+        }
+        arrow.setLineWidth(1.5);
+        arrow.setLineCapStyle(NSLineCapStyle::Round);
+        arrow.setLineJoinStyle(NSLineJoinStyle::Round);
+        theme.secondary().setStroke();
+        arrow.stroke();
+        theme::write(
+            "Settings",
+            LEFT + PAD + 18.0,
+            area.origin.y + (FOLD_H - 16.0) / 2.0,
+            &body(12.0, Weight::Medium),
+            &theme.secondary(),
+        );
+        if fold < 1.0 {
+            let summary = fold_summary(&entry.look);
+            let small = body(11.5, Weight::Regular);
+            let right = RIGHT - PAD;
+            let y = area.origin.y + (FOLD_H - 15.0) / 2.0;
+            let fade = 1.0 - fold;
+            figures::write_right(
+                &summary,
+                right,
+                y,
+                &small,
+                &theme.tertiary().colorWithAlphaComponent(fade),
+            );
+            let wide = theme::measure(&summary, &small).width;
+            theme.tone(entry.look.color).colorWithAlphaComponent(fade).setFill();
+            NSBezierPath::bezierPathWithOvalInRect(rect(right - wide - 15.0, y + 4.0, 8.0, 8.0))
+                .fill();
+        }
+        // 底下的几行只画露出来的那一截：卡片往上长，它们一行一行露出来。
+        let context = NSGraphicsContext::currentContext();
+        if let Some(context) = &context {
+            context.saveGraphicsState();
+        }
+        NSBezierPath::clipRect(rect(
+            LEFT,
+            area.origin.y + FOLD_H,
+            RIGHT - LEFT,
+            area.size.height - FOLD_H,
+        ));
         theme.hairline().setFill();
-        for line in 1..SET_LINES {
-            NSBezierPath::fillRect(rect(LEFT + PAD, set_y(line), SET_RIGHT - LEFT - PAD, 1.0));
+        for line in 0..SET_LINES {
+            NSBezierPath::fillRect(rect(LEFT + PAD, set_y(line, quiet), SET_RIGHT - LEFT - PAD, 1.0));
         }
         let plain = body(13.0, Weight::Regular);
         for (line, label) in SET_LABELS.iter().enumerate() {
             theme::write(
                 label,
                 LEFT + PAD,
-                set_y(line) + 13.5,
+                set_y(line, quiet) + 13.5,
                 &plain,
                 &theme.secondary(),
             );
         }
-        let y = set_y(LINE_SHORTCUT);
+        let y = set_y(LINE_SHORTCUT, quiet);
         match (model.recording, entry.look.shortcut) {
             (true, _) => theme::write(RECORDING, VALUE, y + 13.5, &plain, &theme.secondary()),
             (false, None) => theme::write("None", VALUE, y + 13.5, &plain, &faint),
@@ -1043,33 +1316,14 @@ impl Canvas {
         theme::write(
             &middle(&homely(&entry.folder, home.as_deref()), 30),
             VALUE,
-            set_y(LINE_FOLDER) + 14.5,
+            set_y(LINE_FOLDER, quiet) + 14.5,
             &theme::mono(12.0, Weight::Regular),
             &theme.text(),
         );
-        draw_preview(&theme, preview_rect(), entry);
+        draw_preview(&theme, preview_rect(quiet), entry);
 
-        // 什么时候在用：热力图和上面的设置行一样宽，三个数和预览对齐。
-        let area = heat_rect();
-        card(&theme, area);
-        figures::heading(&theme, area, "When you work", heat_note(model.heat.as_ref()));
-        let empty = Heat::default();
-        let heat = model.heat.as_ref().unwrap_or(&empty);
-        let top = HEAT_Y + 46.0;
-        let step_x = (SET_RIGHT - LEFT - PAD - 38.0) / 24.0;
-        figures::heat_grid(&theme, &heat.grid, LEFT + PAD, top, step_x, HEAT_STEP);
-        let x = preview_rect().origin.x;
-        let quiet = model.heat.as_ref().is_none_or(|heat| heat.active == 0);
-        for (index, (label, value)) in heat.figures().into_iter().enumerate() {
-            let y = top - 3.0 + (index as f64) * 42.0;
-            theme::write(label, x, y, &body(11.0, Weight::Regular), &faint);
-            theme::write(
-                if quiet { "–" } else { &value },
-                x,
-                y + 15.0,
-                &theme::digits(17.0, Weight::Medium),
-                &*if quiet { theme.tertiary() } else { theme.text() },
-            );
+        if let Some(context) = &context {
+            context.restoreGraphicsState();
         }
 
         // 最底下：小字，和正在做的事。
@@ -1087,6 +1341,129 @@ impl Canvas {
             &body(12.0, Weight::Regular),
             &theme.secondary(),
         );
+    }
+}
+
+/// 用量底下的两张卡片：这个账号三十天里用 Claude Code 的情况。柱子和格子用这个 profile 自己的颜色。
+/// `heat` 为假时不画第二张（设置全开的时候它被盖住了）。
+fn draw_recent(theme: &Theme, recent: Option<&Recent>, color: look::Color, heat: bool) {
+    let body = |size: f64, weight: Weight| theme::font(size, weight, false);
+    let faint = theme.tertiary();
+    let empty = Recent::default();
+    let quiet = recent.is_none_or(Recent::quiet);
+    let shown = recent.unwrap_or(&empty);
+    // 数出来了、确实一次都没用过：一张矮卡片说这件事，别摆一排空的数和空的格子。
+    if recent.is_some() && quiet {
+        let area = quiet_rect();
+        card(theme, area);
+        figures::heading(theme, area, "Claude Code", "");
+        theme::write(
+            QUIET_TEXT,
+            LEFT + PAD,
+            CODE_Y + 42.0,
+            &body(13.0, Weight::Regular),
+            &theme.secondary(),
+        );
+        return;
+    }
+
+    // 四个数排成一行，底下每天一根柱子。
+    let area = code_rect();
+    card(theme, area);
+    figures::heading(theme, area, "Claude Code", recent_note(recent));
+    let inner = area.size.width - 2.0 * PAD;
+    let column = inner / 4.0;
+    for (index, (label, value, extra)) in shown.figures().into_iter().enumerate() {
+        let x = LEFT + PAD + (index as f64) * column;
+        theme::write(label, x, CODE_Y + 44.0, &body(11.0, Weight::Regular), &faint);
+        theme::write(
+            if quiet { "–" } else { &value },
+            x,
+            CODE_Y + 59.0,
+            &theme::digits(20.0, Weight::Medium),
+            &*if quiet { theme.tertiary() } else { theme.text() },
+        );
+        if !quiet {
+            theme::write(&extra, x, CODE_Y + 86.0, &body(11.0, Weight::Regular), &faint);
+        }
+    }
+    let (base, tall) = (CODE_Y + 160.0, 44.0);
+    let count = shown.days.len().max(30);
+    let step = inner / count as f64;
+    let wide = (step - 5.0).clamp(2.0, 14.0);
+    let most = shown.days.iter().copied().max().unwrap_or(0).max(1);
+    for index in 0..count {
+        let x = LEFT + PAD + (index as f64) * step + (step - wide) / 2.0;
+        match shown.days.get(index).copied().filter(|output| *output > 0) {
+            Some(output) => {
+                let high = (tall * output as f64 / most as f64).max(3.0);
+                theme.tone(color).setFill();
+                theme::rounded(rect(x, base - high, wide, high), 2.0).fill();
+            }
+            // 没用的日子留一个小点：看得出那天在，只是空的。
+            None => {
+                theme.track().setFill();
+                theme::rounded(rect(x, base - 2.0, wide, 2.0), 1.0).fill();
+            }
+        }
+    }
+    let small = theme::digits(10.5, Weight::Regular);
+    let dates = shown.dates();
+    for (place, (day, text)) in dates.iter().enumerate() {
+        if quiet {
+            break;
+        }
+        let middle = LEFT + PAD + (*day as f64 + 0.5) * step;
+        let size = theme::measure(text, &small).width;
+        // 头一个靠左、最后一个靠右、中间的居中：两头不伸到卡片外面去。
+        let x = if place == 0 {
+            LEFT + PAD
+        } else if place + 1 == dates.len() {
+            RIGHT - PAD - size
+        } else {
+            middle - size / 2.0
+        };
+        theme::write(text, x, base + 6.0, &small, &faint);
+    }
+
+    if !heat {
+        return;
+    }
+    // 什么时候在用：格子和打开的设置行一样宽，右边的模型和预览对齐。
+    let area = heat_rect();
+    card(theme, area);
+    figures::heading(theme, area, "When you work", "");
+    let top = HEAT_Y + 44.0;
+    let step_x = (SET_RIGHT - LEFT - PAD - 38.0) / 24.0;
+    figures::heat_grid(theme, color, &shown.grid, LEFT + PAD, top, step_x, HEAT_STEP);
+    let x = preview_rect(false).origin.x;
+    theme::write(
+        "Top models",
+        x,
+        HEAT_Y + 14.0,
+        &body(12.0, Weight::Medium),
+        &theme.secondary(),
+    );
+    if shown.models.is_empty() {
+        theme::write("–", x, top, &body(12.0, Weight::Regular), &faint);
+    }
+    let most = shown.models.iter().map(|(_, output)| *output).max().unwrap_or(0).max(1);
+    for (index, (name, output)) in shown.models.iter().enumerate() {
+        let y = top - 2.0 + (index as f64) * 35.0;
+        theme::write(name, x, y, &body(12.0, Weight::Regular), &theme.text());
+        figures::write_right(
+            &stats::compact(*output),
+            RIGHT - PAD,
+            y,
+            &theme::digits(12.0, Weight::Regular),
+            &theme.secondary(),
+        );
+        let track = rect(x, y + 21.0, PREVIEW_W, 3.0);
+        theme.track().setFill();
+        theme::rounded(track, 1.5).fill();
+        let part = (PREVIEW_W * *output as f64 / most as f64).max(3.0);
+        theme.tone(color).setFill();
+        theme::rounded(rect(x, y + 21.0, part, 3.0), 1.5).fill();
     }
 }
 
@@ -1362,6 +1739,11 @@ define_class!(
             send(&self.ivars().slot, Act::Create);
         }
 
+        #[unsafe(method(fold:))]
+        fn fold(&self, _sender: Option<&AnyObject>) {
+            send(&self.ivars().slot, Act::Fold);
+        }
+
         #[unsafe(method(stats:))]
         fn stats(&self, _sender: Option<&AnyObject>) {
             send(&self.ivars().slot, Act::Stats);
@@ -1449,7 +1831,14 @@ struct Manager {
     /// 读会话记录、算统计的那个线程，统计窗口和首页共用。做样子的时候没有：不去读真的记录。
     desk: Option<Rc<Desk>>,
     /// 各个 profile 这三十天什么时候在用，按名字记：换一个看的时候先有上回的数。
-    heats: RefCell<HashMap<String, Heat>>,
+    recents: RefCell<HashMap<String, Recent>>,
+    /// “Settings”那一行：整行都能点，画在画布上，这个按钮只管接点击（和键盘、读屏）。
+    toggle: Retained<GlowButton>,
+    /// 设置开了多少，0 到 1。
+    fold: theme::Tween,
+    folding: Cell<bool>,
+    /// 设置里的控件现在摆在哪一处：有数的那处（假）还是没数的那处（真）。还没摆过就没有。
+    seated: Cell<Option<bool>>,
     /// 首页上回替谁问的、什么时候问的。
     heat_asked: RefCell<Option<(String, Instant)>>,
     /// 各个数据目录占了多少地方：在别的线程上数，数完从这条通道送回来。
@@ -1522,7 +1911,7 @@ impl Manager {
                 title,
                 Kind::Switch,
                 action,
-                rect(x, set_y(LINE_SHOW) + 7.0, width, 30.0),
+                rect(x, set_y(LINE_SHOW, false) + 7.0, width, 30.0),
             )
         };
         let (primary_frame, quit_frame) = head_frames("Open");
@@ -1538,7 +1927,7 @@ impl Manager {
                 action,
                 rect(
                     SET_RIGHT - wide,
-                    set_y(line) + (SET_STEP - PILL) / 2.0,
+                    set_y(line, false) + (SET_STEP - PILL) / 2.0,
                     wide,
                     PILL,
                 ),
@@ -1585,11 +1974,16 @@ impl Manager {
             "Usage from the Claude Code sessions on this Mac (⌘T)",
         )));
         list.addSubview(&create);
+        let toggle = button("", Kind::Plain, sel!(fold:), fold_head(0.0, false));
+        toggle.describe("Settings");
+        toggle.setToolTip(Some(&NSString::from_str(
+            "Color, border, label, menu bar item, shortcut and data folder",
+        )));
         let swatches: Vec<Retained<GlowButton>> = PALETTE
             .iter()
             .enumerate()
             .map(|(index, (name, color))| {
-                let swatch = button(name, Kind::Swatch, sel!(color:), swatch_rect(index));
+                let swatch = button(name, Kind::Swatch, sel!(color:), swatch_rect(index, false));
                 swatch.setTag(index as isize);
                 swatch.set_tint(*color);
                 swatch.describe(&format!("{name} color"));
@@ -1630,7 +2024,11 @@ impl Manager {
             _stats: stats,
             figures: RefCell::new(None),
             desk: sample.is_none().then(|| Rc::new(Desk::new(&places))),
-            heats: RefCell::new(sample.as_deref().map(sample_heats).unwrap_or_default()),
+            recents: RefCell::new(sample.as_deref().map(sample_recents).unwrap_or_default()),
+            toggle,
+            fold: theme::Tween::new(0.0, FOLD_SECS),
+            folding: Cell::new(false),
+            seated: Cell::new(Some(false)),
             heat_asked: RefCell::new(None),
             sizes: RefCell::new(HashMap::new()),
             counted: std::sync::mpsc::channel(),
@@ -1680,15 +2078,9 @@ impl Manager {
                         continue;
                     };
                     if entries.get(index).is_some_and(|entry| &entry.name == name) {
-                        self.heats.borrow_mut().insert(
-                            name.clone(),
-                            Heat {
-                                grid: answer.report.heat,
-                                active: answer.report.active,
-                                prompts: answer.report.total.prompts,
-                                output: answer.report.total.tokens.output,
-                            },
-                        );
+                        self.recents
+                            .borrow_mut()
+                            .insert(name.clone(), Recent::of(&answer.report));
                     }
                 }
             }
@@ -1720,6 +2112,58 @@ impl Manager {
             .find(|entry| entry.name == selected)
     }
 
+    /// 设置里的控件跟着卡片开了多少走：开过大半才显出来，越开越实；“Settings”那一行跟着卡片的上沿。
+    /// `any` 是有没有选中的 profile：没有的话它们都不在。
+    fn unfold(&self, any: bool) {
+        let fold = self.fold.value();
+        let alpha = ((fold - FOLD_SHOWS) / (1.0 - FOLD_SHOWS)).clamp(0.0, 1.0);
+        let hidden = !any || alpha <= 0.0;
+        for button in [&self.reveal, &self.record, &self.border, &self.label, &self.menu]
+            .into_iter()
+            .chain(&self.swatches)
+        {
+            if button.isHidden() != hidden {
+                button.setHidden(hidden);
+            }
+            button.setAlphaValue(alpha);
+        }
+        let quiet = self.quiet();
+        self.toggle.place(fold_head(fold, quiet));
+        // 卡片换了地方（有数和没数的时候不在一处）：里面的控件跟过去。
+        if self.seated.replace(Some(quiet)) != Some(quiet) {
+            for (index, swatch) in self.swatches.iter().enumerate() {
+                swatch.place(swatch_rect(index, quiet));
+            }
+            for (slot, switch) in [&self.border, &self.label, &self.menu].into_iter().enumerate() {
+                switch.place(switch_rect(slot, quiet));
+            }
+            self.reveal.place(pill_rect("Reveal", LINE_FOLDER, quiet));
+            let title = self.record.title().to_string();
+            self.record.place(pill_rect(&title, LINE_SHORTCUT, quiet));
+        }
+    }
+
+    /// 选中的那个账号是不是数出来了、而且一次都没用过。
+    fn quiet(&self) -> bool {
+        self.selected
+            .borrow()
+            .as_ref()
+            .and_then(|name| self.recents.borrow().get(name).map(Recent::quiet))
+            .unwrap_or(false)
+    }
+
+    /// 设置正在开或者收：一帧一帧跟着走，到位了就停。
+    fn fold_tick(self: &Rc<Self>) {
+        self.canvas.fold(self.fold.value());
+        self.unfold(self.selected.borrow().is_some());
+        if !self.fold.moving() {
+            self.folding.set(false);
+            return;
+        }
+        let me = self.clone();
+        let _ = super::after(1.0 / 60.0, move || me.fold_tick());
+    }
+
     /// 重读一遍，让窗口和控件对上现在的情况。
     fn refresh(&self) {
         let entries = self.entries();
@@ -1747,16 +2191,17 @@ impl Manager {
         let recording = self.recording.get();
         self.sync_rows(&entries, selected);
         self.tally(&entries, selected);
-        let heat = entry
+        let recent = entry
             .as_ref()
-            .and_then(|entry| self.heats.borrow().get(&entry.name).cloned());
+            .and_then(|entry| self.recents.borrow().get(&entry.name).cloned());
         self.canvas.show(Model {
             entries,
             selected,
             note,
             recording,
             minute: now_ms() / 60_000,
-            heat,
+            recent,
+            fold: self.fold.value(),
         });
         // 快捷键那一行的小按钮：叫什么跟着状态走，字有多宽就占多宽，靠右。
         let title = record_title(
@@ -1765,31 +2210,15 @@ impl Manager {
         );
         if self.record.title().to_string() != title {
             self.record.set_name(title);
-            let wide = pill_wide(title);
-            self.record.place(rect(
-                SET_RIGHT - wide,
-                set_y(LINE_SHORTCUT) + (SET_STEP - PILL) / 2.0,
-                wide,
-                PILL,
-            ));
+            self.record.place(pill_rect(title, LINE_SHORTCUT, self.quiet()));
         }
 
-        for button in [
-            &self.primary,
-            &self.reveal,
-            &self.record,
-            &self.border,
-            &self.label,
-            &self.menu,
-            &self.delete,
-        ]
-        .into_iter()
-        .chain(&self.swatches)
-        {
+        for button in [&self.primary, &self.delete, &self.toggle] {
             if button.isHidden() != entry.is_none() {
                 button.setHidden(entry.is_none());
             }
         }
+        self.unfold(entry.is_some());
         // “退出”只在它运行着的时候有。
         let idle = !entry.as_ref().is_some_and(|entry| entry.running.is_some());
         if self.quit.isHidden() != idle {
@@ -1951,6 +2380,17 @@ impl Manager {
             Act::Quit => self.quit_profile(),
             Act::Create => self.ask_create(),
             Act::Stats => self.show_stats(),
+            Act::Fold => {
+                let open = self.fold.target() < 0.5;
+                // 收起来的话，录到一半的快捷键就不录了。
+                if !open {
+                    self.recording.set(false);
+                }
+                self.fold.aim(if open { 1.0 } else { 0.0 }, Access::now().still);
+                if !self.folding.replace(true) {
+                    self.fold_tick();
+                }
+            }
             Act::Record => {
                 if self.recording.get() {
                     self.recording.set(false);
@@ -2520,36 +2960,60 @@ fn samples(count: usize) -> Vec<Entry> {
     named.into_iter().chain(extra).take(count).collect()
 }
 
-/// 做样子的 profile 各自的“什么时候在用”：头一个白天忙，第二个晚上和周末忙，别的没有数。
-fn sample_heats(entries: &[Entry]) -> HashMap<String, Heat> {
-    let shape = |busy: fn(usize, usize) -> u32| {
-        let mut heat = Heat::default();
-        for (day, hours) in heat.grid.iter_mut().enumerate() {
+/// 做样子的 profile 各自三十天的数：头一个白天忙，第二个晚上和周末忙，别的没有数。
+fn sample_recents(entries: &[Entry]) -> HashMap<String, Recent> {
+    let shape = |busy: fn(usize, usize) -> u32, models: [(&str, u64); 3]| {
+        let mut recent = Recent::default();
+        for (day, hours) in recent.grid.iter_mut().enumerate() {
             for (hour, minutes) in hours.iter_mut().enumerate() {
                 // 掺一点不整齐，别像棋盘。
                 let wobble = ((day * 7 + hour * 13) % 5) as u32;
                 *minutes = busy(day, hour) * (3 + wobble) * 6;
             }
         }
-        heat.active = heat.grid.iter().flatten().map(|minutes| u64::from(*minutes)).sum();
-        heat.prompts = heat.active / 3;
-        heat.output = heat.active * 2_150;
-        heat
+        recent.active = recent.grid.iter().flatten().map(|minutes| u64::from(*minutes)).sum();
+        recent.parallel = recent.active * 26 / 100;
+        recent.prompts = recent.active / 3;
+        recent.replies = recent.prompts * 24;
+        recent.sessions = recent.active / 90;
+        recent.projects = 6;
+        // 三十天，头一天是星期六：周末照这个 profile 的习惯忙或者闲。
+        recent.first_day = 1_794_009_600;
+        recent.days = (0..30usize)
+            .map(|day| {
+                let weekday = (day + 5) % 7;
+                let load: u32 = (0..24).map(|hour| busy(weekday, hour)).sum();
+                u64::from(load) * (40_000 + ((day * 37) % 11) as u64 * 9_000)
+            })
+            .collect();
+        recent.output = recent.days.iter().sum();
+        recent.models = models
+            .iter()
+            .map(|(name, share)| ((*name).to_owned(), recent.output * share / 100))
+            .collect();
+        recent
     };
-    let office = shape(|day, hour| match (day, hour) {
-        (0..=4, 9..=11 | 14..=17) => 3,
-        (0..=4, 12..=13 | 18..=20) => 1,
-        _ => 0,
-    });
-    let evenings = shape(|day, hour| match (day, hour) {
-        (5..=6, 10..=22) => 2,
-        (0..=4, 20..=23) => 2,
-        _ => 0,
-    });
+    let office = shape(
+        |day, hour| match (day, hour) {
+            (0..=4, 9..=11 | 14..=17) => 3,
+            (0..=4, 12..=13 | 18..=20) => 1,
+            _ => 0,
+        },
+        [("opus-5-5", 52), ("fable-5-2", 31), ("sonnet-5-5", 17)],
+    );
+    let evenings = shape(
+        |day, hour| match (day, hour) {
+            (5..=6, 10..=22) => 2,
+            (0..=4, 20..=23) => 2,
+            _ => 0,
+        },
+        [("fable-5-2", 61), ("sonnet-5-5", 30), ("haiku-5-5", 9)],
+    );
     entries
         .iter()
-        .zip([office, evenings])
-        .map(|(entry, heat)| (entry.name.clone(), heat))
+        // 第三个数出来了，但是一次都没用过。
+        .zip([office, evenings, Recent::default()])
+        .map(|(entry, recent)| (entry.name.clone(), recent))
         .collect()
 }
 
@@ -2562,11 +3026,26 @@ pub fn spoken_tree(mtm: MainThreadMarker, count: usize) -> Vec<String> {
 }
 
 /// 不弹出来，把管理窗口画成一张 PNG，里面是几个做样子的 profile。探测用。
-pub fn render(mtm: MainThreadMarker, dark: bool, count: usize, out: &Path) -> Result<(), String> {
+/// `open` 是把设置打开了画。
+pub fn render(
+    mtm: MainThreadMarker,
+    dark: bool,
+    count: usize,
+    open: bool,
+    quiet: bool,
+    out: &Path,
+) -> Result<(), String> {
     let app = NSApplication::sharedApplication(mtm);
     let entries = samples(count);
     let places = Places::new(PathBuf::new(), PathBuf::new(), PathBuf::new());
     let manager = Manager::build(mtm, app, places, Some(entries));
+    if quiet {
+        *manager.selected.borrow_mut() = manager.entries().get(2).map(|entry| entry.name.clone());
+    }
+    if open {
+        manager.fold.snap(1.0);
+    }
+    manager.refresh();
     // SAFETY: AppKit 导出的两个常量，进程存续期间一直有效。
     let name = unsafe {
         if dark {
@@ -2610,7 +3089,7 @@ mod tests {
 
     #[test]
     fn the_swatches_fit_in_the_detail_pane() {
-        let last = swatch_rect(PALETTE.len() - 1);
+        let last = swatch_rect(PALETTE.len() - 1, false);
         assert!(last.origin.x + last.size.width < SET_RIGHT);
     }
 
@@ -2622,7 +3101,8 @@ mod tests {
             note: "Opening work…".to_owned(),
             recording: false,
             minute: 0,
-            heat: None,
+            recent: None,
+            fold: 1.0,
         };
         let said: Vec<String> = spoken(&model).into_iter().map(|(text, _)| text).collect();
         for wanted in [
@@ -2635,7 +3115,8 @@ mod tests {
             "Show",
             "5-hour limit: No data yet",
             "Size: 1.2 GB",
-            "When you work: reading the local sessions…",
+            "Claude Code: reading the local sessions…",
+            "Settings",
             "Version 0.1.0",
             "Opening work…",
         ] {
@@ -2643,6 +3124,48 @@ mod tests {
                 said.iter().any(|text| text == wanted),
                 "缺 {wanted:?}：{said:?}"
             );
+        }
+        // 设置收着的时候：念那一行的摘要和底下那张卡片，不念里面的几行。
+        let closed = Model {
+            fold: 0.0,
+            recent: Some(Recent {
+                active: 90,
+                prompts: 1,
+                sessions: 1,
+                projects: 1,
+                models: vec![("opus-5-5".to_owned(), 1200)],
+                ..Recent::default()
+            }),
+            ..model.clone()
+        };
+        let said: Vec<String> = spoken(&closed).into_iter().map(|(text, _)| text).collect();
+        for wanted in [
+            "Settings: Coral, Border, Label, Menu bar, No shortcut",
+            "When you work, by weekday and hour. Top models: opus-5-5 1.20K",
+        ] {
+            assert!(said.iter().any(|text| text == wanted), "没念 {wanted:?}：{said:?}");
+        }
+        assert!(said.iter().any(|text| text.starts_with("Claude Code, last 30 days: Active time 1.5 h")));
+        assert!(said.iter().any(|text| text.contains("Sessions 1, 1 project;")));
+        assert!(!said.iter().any(|text| text == "Color" || text.starts_with("Data folder")));
+        // 数出来了、一次都没用过：只念那一句，设置紧跟在矮卡片底下。
+        let quiet = Model {
+            recent: Some(Recent::default()),
+            ..closed.clone()
+        };
+        let said = spoken(&quiet);
+        assert!(said.iter().any(|(text, _)| text == &format!("Claude Code: {QUIET_TEXT}")));
+        assert!(!said.iter().any(|(text, _)| text.starts_with("When you work")));
+        let row = said
+            .iter()
+            .find(|(text, _)| text.starts_with("Settings: "))
+            .map(|(_, frame)| frame.origin.y);
+        assert_eq!(row, Some(QUIET_Y));
+        // 两处摆法，开到底都不碰最底下那行字。
+        for quiet in [false, true] {
+            let open = fold_rect(1.0, quiet);
+            assert!(open.origin.y + open.size.height + 8.0 <= FOOT_Y - 26.0);
+            assert!(preview_rect(quiet).origin.y > open.origin.y + FOLD_H);
         }
         // 每一段都有地方：读屏的光标要框得住它。
         for (_, frame) in spoken(&model) {

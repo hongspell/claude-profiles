@@ -1074,40 +1074,75 @@ impl Index {
     }
 }
 
-/// 一个数据目录里，桌面版记着的那些 Code 会话各自对应的命令行会话记号。
+/// 一个数据目录里登过哪些账号，和每个账号名下桌面版记着的那些 Code 会话（命令行会话的记号）。
 ///
 /// 桌面版把每个会话写成 `claude-code-sessions/<账号>/<组织>/local_….json`，里面的 `cliSessionId`
-/// 就是会话记录的文件名。
-pub fn sessions_of(data_dir: &Path) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut level = vec![data_dir.join("claude-code-sessions")];
-    for _ in 0..2 {
-        level = level
-            .iter()
-            .filter_map(|dir| std::fs::read_dir(dir).ok())
-            .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
-            .filter(|path| path.is_dir())
-            .collect();
-    }
-    for dir in level {
+/// 就是会话记录的文件名。账号写成 `<账号>/<组织>`；登过但还没开过会话的账号也在，只是名下是空的。
+pub fn accounts_of(data_dir: &Path) -> Vec<(String, Vec<String>)> {
+    let dirs = |dir: &Path| -> Vec<(String, std::path::PathBuf)> {
         let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
+            return Vec::new();
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
+        let mut found: Vec<_> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path)))
+            .collect();
+        found.sort();
+        found
+    };
+    let mut accounts = Vec::new();
+    for (account, dir) in dirs(&data_dir.join("claude-code-sessions")) {
+        for (org, dir) in dirs(&dir) {
+            let mut sessions = Vec::new();
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.extension().is_none_or(|ext| ext != "json") {
+                    continue;
+                }
+                let Ok(body) = std::fs::read(&path) else {
+                    continue;
+                };
+                let [id] = pick(&body, ["cliSessionId"]);
+                sessions.extend(id.and_then(text));
             }
-            let Ok(body) = std::fs::read(&path) else {
-                continue;
-            };
-            let [id] = pick(&body, ["cliSessionId"]);
-            if let Some(id) = id.and_then(text) {
-                found.push(id);
+            accounts.push((format!("{account}/{org}"), sessions));
+        }
+    }
+    accounts
+}
+
+/// 哪些会话是哪个 profile 的。
+///
+/// 一个 profile 自己数据目录里的会话是它的。同一个账号在这台机器上别的 Claude 数据目录（`others`：
+/// 没用 profile 开的那个 Claude、别的启动器的）里开的会话也算它的：统计是按账号分的，
+/// 同一个账号不该因为从哪开的而分成两家。两个 profile 登的是同一个账号的话，算给排在前面的。
+pub fn bind(profiles: &[std::path::PathBuf], others: &[std::path::PathBuf]) -> Binding {
+    let mut binding = Binding {
+        profiles: profiles.len(),
+        ..Binding::default()
+    };
+    let mut owner_of: HashMap<String, usize> = HashMap::new();
+    for (profile, folder) in profiles.iter().enumerate() {
+        for (account, sessions) in accounts_of(folder) {
+            owner_of.entry(account).or_insert(profile);
+            for session in sessions {
+                binding.by_session.entry(session).or_insert(profile);
             }
         }
     }
-    found
+    for folder in others.iter().filter(|folder| !profiles.contains(folder)) {
+        for (account, sessions) in accounts_of(folder) {
+            let Some(profile) = owner_of.get(&account) else {
+                continue;
+            };
+            for session in sessions {
+                binding.by_session.entry(session).or_insert(*profile);
+            }
+        }
+    }
+    binding
 }
 
 // ───────────────────────── 额度的历史 ─────────────────────────
@@ -1249,6 +1284,11 @@ pub fn grouped(count: u64) -> String {
     out
 }
 
+/// 一个数连同它数的东西：`1 project`、`3 projects`、`1,978 replies`。只有正好一个的时候用单数。
+pub fn counted(count: u64, one: &str, many: &str) -> String {
+    format!("{} {}", grouped(count), if count == 1 { one } else { many })
+}
+
 /// 一个大数写短：`925`、`4.8K`、`32.4M`、`8.35B`。
 pub fn compact(count: u64) -> String {
     let scaled = |unit: u64, letter: &str| {
@@ -1281,6 +1321,14 @@ pub fn span(minutes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_exactly_one_is_singular() {
+        assert_eq!(counted(0, "project", "projects"), "0 projects");
+        assert_eq!(counted(1, "project", "projects"), "1 project");
+        assert_eq!(counted(2, "reply", "replies"), "2 replies");
+        assert_eq!(counted(1978, "prompt", "prompts"), "1,978 prompts");
+    }
     use crate::testdir::TestDir;
 
     fn reply(session: &str, id: &str, stamp: &str, output: u64) -> String {
@@ -1609,8 +1657,47 @@ mod tests {
         .expect("写不了");
         std::fs::write(inner.join("scheduled-tasks.json"), r#"{"scheduledTasks":[]}"#)
             .expect("写不了");
-        assert_eq!(sessions_of(dir.path()), ["abc-1"]);
-        assert!(sessions_of(&dir.path().join("nowhere")).is_empty());
+        assert_eq!(
+            accounts_of(dir.path()),
+            [("acct/org".to_owned(), vec!["abc-1".to_owned()])]
+        );
+        assert!(accounts_of(&dir.path().join("nowhere")).is_empty());
+    }
+
+    #[test]
+    fn the_same_account_elsewhere_on_this_mac_counts_for_the_profile() {
+        let dir = TestDir::new("stats-account");
+        let session = |folder: &str, account: &str, id: &str| {
+            let inner = dir.path().join(folder).join("claude-code-sessions").join(account);
+            std::fs::create_dir_all(&inner).expect("建不了目录");
+            if !id.is_empty() {
+                std::fs::write(
+                    inner.join(format!("local_{id}.json")),
+                    format!(r#"{{"cliSessionId":"{id}"}}"#),
+                )
+                .expect("写不了");
+            }
+        };
+        // 第一个 profile 登了账号 a，自己还没开过会话；第二个登了 b，开过一个。
+        session("one", "a/org", "");
+        session("two", "b/org", "s-two");
+        // 别处：同一个 a 开过两个，同一个 b 开过一个，还有一个谁都没登的 c。
+        session("else", "a/org", "s-a1");
+        session("else", "a/org", "s-a2");
+        session("else", "b/org", "s-b1");
+        session("else", "c/org", "s-c1");
+        // 账号一样、组织不一样：不是同一家。
+        session("else", "a/other", "s-x");
+        let at = |name: &str| dir.path().join(name);
+        let binding = bind(&[at("one"), at("two")], &[at("else"), at("two"), at("nowhere")]);
+        assert_eq!(binding.profiles, 2);
+        let mut bound: Vec<(&str, usize)> = binding
+            .by_session
+            .iter()
+            .map(|(session, profile)| (session.as_str(), *profile))
+            .collect();
+        bound.sort();
+        assert_eq!(bound, [("s-a1", 0), ("s-a2", 0), ("s-b1", 1), ("s-two", 1)]);
     }
 
     #[test]

@@ -210,7 +210,7 @@ fn render_manager(look: &str, out: &Path) -> ExitCode {
     };
     let dark = look.starts_with("dark");
     report(
-        super::manager::render(mtm, dark, sample_count(look), out),
+        super::manager::render(mtm, dark, sample_count(look), look.contains("-open"), look.contains("-quiet"), out),
         out,
     )
 }

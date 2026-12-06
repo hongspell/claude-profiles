@@ -27,7 +27,7 @@ use super::manager::card;
 use super::theme::{self, Theme, Weight, middle, rect};
 use crate::look::{self, Color};
 use crate::profile::{Places, Profile};
-use crate::stats::{self, Binding, Index, Level, Owner, Period, Range, Report, Sum};
+use crate::stats::{self, Index, Level, Owner, Period, Range, Report, Sum};
 
 const WIDTH: f64 = 1040.0;
 const HEIGHT: f64 = 728.0;
@@ -356,12 +356,12 @@ fn tiles(model: &Model) -> Vec<(&'static str, String, String)> {
             (
                 "Prompts",
                 stats::grouped(total.prompts),
-                format!("{} replies", stats::grouped(total.replies)),
+                stats::counted(total.replies, "reply", "replies"),
             ),
             (
                 "Sessions",
                 stats::grouped(total.sessions),
-                format!("{} projects", report.projects.len()),
+                stats::counted(report.projects.len() as u64, "project", "projects"),
             ),
             (
                 "Output",
@@ -453,7 +453,7 @@ fn account_lines(model: &Model) -> Vec<Line> {
             name: middle(&face.name, 16),
             share: part(sum.tokens.output, max),
             value: stats::compact(sum.tokens.output),
-            extra: format!("{} prompts", stats::grouped(sum.prompts)),
+            extra: stats::counted(sum.prompts, "prompt", "prompts"),
         })
         .collect()
 }
@@ -468,7 +468,7 @@ fn model_lines(model: &Model) -> Vec<Line> {
             name: middle(name.strip_prefix("claude-").unwrap_or(name), 18),
             share: part(sum.tokens.output, max),
             value: stats::compact(sum.tokens.output),
-            extra: format!("{} replies", stats::grouped(sum.replies)),
+            extra: stats::counted(sum.replies, "reply", "replies"),
         })
         .collect()
 }
@@ -590,7 +590,7 @@ fn body(size: f64, weight: Weight) -> Retained<objc2_app_kit::NSFont> {
 }
 
 /// 靠右写：`x` 是字的右边。
-fn write_right(text: &str, x: f64, y: f64, font: &objc2_app_kit::NSFont, color: &objc2_app_kit::NSColor) {
+pub(super) fn write_right(text: &str, x: f64, y: f64, font: &objc2_app_kit::NSFont, color: &objc2_app_kit::NSColor) {
     theme::write(text, x - theme::measure(text, font).width, y, font, color);
 }
 
@@ -867,6 +867,7 @@ fn draw_heat(theme: &Theme, model: &Model) {
     let step_x = (HEAT_W - 2.0 * PAD - 38.0) / 24.0;
     heat_grid(
         theme,
+        theme::ACCENT,
         &model.report.heat,
         area.origin.x + PAD,
         area.origin.y + 46.0,
@@ -877,7 +878,15 @@ fn draw_heat(theme: &Theme, model: &Model) {
 
 /// 一周七行、一天二十四格的热力图：左边是星期几，底下每三个钟点标一个。
 /// `x` 是星期几那一列的左边，格子从它右边 38 开始。管理窗口的首页也画这个。
-pub(super) fn heat_grid(theme: &Theme, heat: &[[u32; 24]; 7], x: f64, top: f64, step_x: f64, step_y: f64) {
+pub(super) fn heat_grid(
+    theme: &Theme,
+    tint: Color,
+    heat: &[[u32; 24]; 7],
+    x: f64,
+    top: f64,
+    step_x: f64,
+    step_y: f64,
+) {
     let max = heat.iter().flatten().copied().max().unwrap_or(0);
     let left = x + 38.0;
     let small = theme::digits(10.5, Weight::Regular);
@@ -897,7 +906,7 @@ pub(super) fn heat_grid(theme: &Theme, heat: &[[u32; 24]; 7], x: f64, top: f64, 
             } else {
                 // 开方：用得少的钟点也看得出来。
                 let level = (f64::from(*minutes) / f64::from(max.max(1))).sqrt();
-                theme.tone(theme::ACCENT).colorWithAlphaComponent(0.16 + 0.84 * level).setFill();
+                theme.tone(tint).colorWithAlphaComponent(0.16 + 0.84 * level).setFill();
             }
             theme::rounded(cell, (step_y.min(step_x) / 5.0).min(4.0)).fill();
         }
@@ -1355,6 +1364,8 @@ pub struct Ask {
     pub period: Period,
     pub only: Option<Owner>,
     pub folders: Vec<PathBuf>,
+    /// 这台机器上别的 Claude 数据目录：同一个账号在那边开的会话也算给 profile。
+    pub others: Vec<PathBuf>,
     pub now_s: u64,
     pub zone_s: i64,
 }
@@ -1379,6 +1390,30 @@ fn transcripts_root() -> Option<PathBuf> {
     Some(base.join("projects"))
 }
 
+/// 这台机器上不归我们管的 Claude 数据目录：没用 profile 开的那个（`Claude`），和别的启动器照
+/// `Claude-<名字>` 起的那些。只读里面的会话清单，用来认出同一个账号。
+fn other_data_dirs() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Vec::new();
+    };
+    let support = PathBuf::from(home).join("Library/Application Support");
+    let Ok(entries) = std::fs::read_dir(&support) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name == "Claude" || name.starts_with("Claude-"))
+        })
+        .filter(|path| path.join("claude-code-sessions").is_dir())
+        .collect();
+    found.sort();
+    found
+}
+
 /// 读文件、记账、汇总，都在这个线程上。问一次答一次；头一回文件多，读一截答一次。
 fn work(root: PathBuf, book: PathBuf, asks: Receiver<Ask>, answers: Sender<Answer>) {
     let mut index = Index::load(&book);
@@ -1398,15 +1433,7 @@ fn work(root: PathBuf, book: PathBuf, asks: Receiver<Ask>, answers: Sender<Answe
             let scan = index.scan(&root, CHUNK);
             dirty |= scan.changed;
             for ask in &waiting {
-                let mut binding = Binding {
-                    profiles: ask.folders.len(),
-                    ..Binding::default()
-                };
-                for (profile, folder) in ask.folders.iter().enumerate() {
-                    for session in stats::sessions_of(folder) {
-                        binding.by_session.insert(session, profile);
-                    }
-                }
+                let binding = stats::bind(&ask.folders, &ask.others);
                 let range = stats::range(ask.period, ask.now_s, ask.zone_s, index.span());
                 let whole = index.report(range, &binding, None);
                 let everyone = whole.owners.iter().map(|(owner, _)| *owner).collect();
@@ -1487,6 +1514,7 @@ impl Desk {
             period,
             only,
             folders,
+            others: other_data_dirs(),
             now_s: now_s(),
             zone_s: super::zone_secs(),
         });
