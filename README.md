@@ -21,7 +21,7 @@
 - **账号隔离**：每个 profile 用自己的数据目录启动 Claude（`--user-data-dir`），登录状态互不相干。
 - **每个 profile 一个 Dock 图标**：生成一个小的包装应用，拖进 Dock 就行。点一下，没在运行就启动，在运行就切到前台。
 - **有管理界面**：一个窗口里看所有 profile，新建、打开、换颜色、删除都能点（界面是英文的），不想用可以只用命令行。
-- **看得出哪个是哪个**：窗口边框、边框上沿的名字标签、菜单栏里的一个小徽标，颜色各不相同，都可以单独关掉。
+- **看得出哪个是哪个**：窗口边框、边框上沿的名字标签、菜单栏里的一个小图标（Claude 自己的标志，和系统图标一个颜色），都可以单独关掉。
 - **不会开错账号**：启动后确认 Claude 真的用上了这个 profile 的数据目录，没用上就结束它；后台助手会拦下
   “不带参数就被启动的副本”（比如直接点了副本自己的图标、登录时系统恢复应用），按正确的方式重开。
 - **跟着原版更新**：副本的自更新是关掉的；原版更新之后，下次启动 profile 时自动重新克隆。
@@ -78,7 +78,7 @@ claude-profiles manager install
 
 ![管理界面](assets/manager.png)
 
-每个运行着的 profile 在菜单栏有一个带颜色的徽标：**左键点它**打开管理窗口并选中这个 profile，
+每个运行着的 profile 在菜单栏有一个小图标（用的是那份 Claude 自带的菜单栏标志，颜色跟系统菜单栏走；读不到时退回成一个写着名字首字的小框）：**左键点它**打开管理窗口并选中这个 profile，
 **右键（或按住 Control 点）**出一个小面板，里面有边框和名字标签的开关、切到前台、打开管理窗口和退出。
 
 <img src="assets/menu.png" alt="菜单栏徽标点开的面板" width="272">
@@ -257,7 +257,7 @@ output and the logs are all in English.
 - **A global shortcut per profile** – record a key combination in the manager (or `profile set <name> shortcut ctrl+opt+1`)
   and press it anywhere to bring that profile's Claude to the front. No privacy permission needed.
 - **Menu bar badge** – click it to open the manager on that profile; right-click for a small panel with the border and label switches, Bring to Front and Quit.
-- **Tell windows apart** – a coloured window border, a name tag on the border and a menu bar badge per profile (each can be turned off).
+- **Tell windows apart** – a coloured window border, a name tag on the border and a native-looking menu bar icon (Claude's own tray glyph, read from the installed app) (each can be turned off).
 - **No wrong-account launches** – after start-up it verifies that Claude really uses the profile's data directory;
   an optional background helper stops copies that were started without the argument (e.g. restored at login) and reopens them correctly.
 - **Follows upstream updates** – self-update is disabled in the copies; when the original Claude is updated, the copy is re-cloned on the next launch.

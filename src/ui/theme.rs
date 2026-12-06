@@ -30,7 +30,9 @@ pub const LIVE: Color = Color::rgb(0x6c, 0xd0, 0x92);
 /// 告警的琥珀色。
 pub const WARN: Color = Color::rgb(0xee, 0xb1, 0x54);
 /// 压在浅色块上的字。
-pub const INK_ON_LIGHT: Color = Color::rgb(0x12, 0x12, 0x12);
+pub const INK_ON_LIGHT: Color = Color::rgb(0x1c, 0x1b, 0x19);
+/// 压在深颜色上的字：柔和的浅色，不是纯白。
+pub const INK_ON_DARK: Color = Color::rgb(0xf1, 0xee, 0xe8);
 
 /// 动效的几个时长（秒）：一下就完的、一般的、要走一段路的。
 pub const QUICK: f64 = 0.15;
@@ -326,82 +328,84 @@ impl Theme {
         if self.dark { white(dark) } else { black(light) }
     }
 
-    /// 窗口主体的底色。不带一点色相的灰，不透。
+    /// 窗口主体的底色。带一点点暖的灰，不透。
     pub fn surface(&self) -> Retained<NSColor> {
         if self.dark {
-            hex(0x141414, 1.0)
+            hex(0x161514, 1.0)
         } else {
-            hex(0xfafafa, 1.0)
+            hex(0xf5f3ef, 1.0)
         }
     }
 
     /// 侧栏的底色，比主体沉一点。
     pub fn sidebar(&self) -> Retained<NSColor> {
         if self.dark {
-            hex(0x111111, 1.0)
+            hex(0x121110, 1.0)
         } else {
-            hex(0xf2f2f2, 1.0)
+            hex(0xeceae5, 1.0)
         }
     }
 
     /// 卡片的底色，比主体高一级。
     pub fn card(&self) -> Retained<NSColor> {
         if self.dark {
-            hex(0x1a1a1a, 1.0)
+            hex(0x1c1b19, 1.0)
         } else {
-            hex(0xffffff, 1.0)
+            hex(0xfbfaf7, 1.0)
         }
     }
 
     /// 弹出来的面板的底色，再高一级。
     pub fn raised(&self) -> Retained<NSColor> {
         if self.dark {
-            hex(0x222222, 1.0)
+            hex(0x242321, 1.0)
         } else {
-            hex(0xffffff, 1.0)
+            hex(0xfcfbf9, 1.0)
         }
     }
 
     /// 嵌进去的一小块（预览图）的底色，比主体还沉。
     pub fn well(&self) -> Retained<NSColor> {
         if self.dark {
-            hex(0x0c0c0c, 1.0)
+            hex(0x0e0d0c, 1.0)
         } else {
-            hex(0xececec, 1.0)
+            hex(0xe6e4df, 1.0)
         }
     }
 
+    /// 字的颜色。深色外观里不是纯白，是压暗了、带一点暖的浅色：大块涂它（主按钮、开着的开关）也不刺眼。
     pub fn text(&self) -> Retained<NSColor> {
-        if self.dark {
-            hex(0xf5f5f5, 1.0)
-        } else {
-            hex(0x171717, 1.0)
+        match (self.dark, self.contrast) {
+            (true, false) => hex(0xdedbd3, 1.0),
+            (true, true) => hex(0xf5f3ef, 1.0),
+            (false, false) => hex(0x24221f, 1.0),
+            (false, true) => hex(0x121110, 1.0),
         }
     }
 
     /// 和 [`Theme::text`] 反着的颜色：压在用文字颜色涂的块上的字。
     pub fn inverse(&self) -> Retained<NSColor> {
         if self.dark {
-            hex(0x121212, 1.0)
+            hex(0x161514, 1.0)
         } else {
-            hex(0xfafafa, 1.0)
+            hex(0xf5f3ef, 1.0)
         }
     }
 
     pub fn secondary(&self) -> Retained<NSColor> {
         match (self.dark, self.contrast) {
-            (true, false) => hex(0xa1a1a1, 1.0),
-            (true, true) => hex(0xdcdcdc, 1.0),
-            (false, false) => hex(0x5f5f5f, 1.0),
+            (true, false) => hex(0xa39f97, 1.0),
+            (true, true) => hex(0xdcd9d2, 1.0),
+            (false, false) => hex(0x625f59, 1.0),
             (false, true) => hex(0x333333, 1.0),
         }
     }
 
     pub fn tertiary(&self) -> Retained<NSColor> {
         match (self.dark, self.contrast) {
-            (true, false) => hex(0x6e6e6e, 1.0),
-            (true, true) => hex(0xa1a1a1, 1.0),
-            (false, false) => hex(0x8f8f8f, 1.0),
+            (true, false) => hex(0x716e68, 1.0),
+            (true, true) => hex(0xa39f97, 1.0),
+            (false, false) => hex(0x918d86, 1.0),
             (false, true) => hex(0x5f5f5f, 1.0),
         }
     }
@@ -595,78 +599,68 @@ pub fn write_centered(text: &str, area: NSRect, font: &NSFont, color: &NSColor) 
     );
 }
 
-/// 一颗四角星：中心在 `(cx, cy)`，尖到中心的距离是 `reach`。
-fn sparkle(cx: f64, cy: f64, reach: f64) -> Retained<NSBezierPath> {
-    let path = NSBezierPath::bezierPath();
-    let tips = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)];
-    path.moveToPoint(NSPoint::new(cx, cy - reach));
-    for index in 0..tips.len() {
-        let (fx, fy) = tips[index];
-        let (tx, ty) = tips[(index + 1) % tips.len()];
-        // 两个尖之间往里凹：控制点离中心很近。
-        let pinch = 0.14 * reach;
-        path.curveToPoint_controlPoint(
-            NSPoint::new(cx + tx * reach, cy + ty * reach),
-            NSPoint::new(cx + (fx + tx) * pinch, cy + (fy + ty) * pinch),
-        );
-    }
-    path.closePath();
-    path
+/// 压在一块 `color` 上的字用什么颜色。
+pub fn ink_on(color: Color) -> Retained<NSColor> {
+    solid(
+        if color.is_light() {
+            INK_ON_LIGHT
+        } else {
+            INK_ON_DARK
+        },
+        1.0,
+    )
 }
 
-/// 一个 profile 的头像：一个正圆，平涂它的颜色；中间是名字里第一个英文字母或数字，
-/// 名字里没有的话是两颗星。管理窗口、菜单栏面板、菜单栏图标用的都是它，所以认得出是同一样东西。
-pub fn avatar(area: NSRect, color: Color, name: &str, flipped: bool) {
+/// 一个 profile 的头像：一个正圆，平涂它的颜色；中间是名字的第一个字（见 [`look::letter`]），
+/// 名字里没有能写的字就留一个小圆点。管理窗口和菜单栏面板用的都是它。
+pub fn avatar(area: NSRect, color: Color, name: &str) {
     let side = area.size.width;
     solid(color, 1.0).setFill();
     NSBezierPath::bezierPathWithOvalInRect(area).fill();
 
-    let ink = if color.is_light() {
-        solid(INK_ON_LIGHT, 1.0)
-    } else {
-        white(0.97)
-    };
-    let letter = look::letter(name);
-    if !letter.is_empty() {
-        write_centered(
-            &letter,
-            area,
-            &font(side * 0.46, Weight::Semibold, false),
-            &ink,
-        );
-        return;
-    }
-    // 没有字母可写：一大一小两颗星，小的在右上。
-    let up = if flipped { -1.0 } else { 1.0 };
-    let (cx, cy) = (area.origin.x + side / 2.0, area.origin.y + side / 2.0);
-    ink.setFill();
-    sparkle(cx - side * 0.05, cy - up * side * 0.05, side * 0.24).fill();
-    sparkle(cx + side * 0.19, cy + up * side * 0.19, side * 0.10).fill();
-}
-
-/// 菜单栏上的徽标：一颗这个 profile 颜色的小胶囊，里面是名字的首字母（没有字母就是一颗星）。
-pub fn badge(area: NSRect, color: Color, name: &str) {
-    let radius = area.size.height / 2.0;
-    solid(color, 1.0).setFill();
-    rounded(area, radius).fill();
-    let ink = if color.is_light() {
-        solid(INK_ON_LIGHT, 1.0)
-    } else {
-        white(0.97)
-    };
+    let ink = ink_on(color);
     let letter = look::letter(name);
     if letter.is_empty() {
         ink.setFill();
-        sparkle(
-            area.origin.x + area.size.width / 2.0,
-            area.origin.y + radius,
-            radius * 0.62,
-        )
-        .fill();
-    } else {
-        let font = font(area.size.height * 0.72, Weight::Semibold, false);
-        write_centered(&letter, area, &font, &ink);
+        NSBezierPath::bezierPathWithOvalInRect(inset(area, side * 0.38)).fill();
+        return;
     }
+    // 汉字比拉丁字母占得满，小一号才一样重。
+    let scale = if letter.is_ascii() { 0.46 } else { 0.40 };
+    write_centered(
+        &letter,
+        area,
+        &font(side * scale, Weight::Semibold, false),
+        &ink,
+    );
+}
+
+/// 菜单栏上的图标：一个圆角框，里面是名字的第一个字，只用 `ink` 一种颜色。
+/// 实际用的时候涂黑、当模板图交给系统，系统按菜单栏的深浅自己上色，和别的原生图标一个颜色。
+pub fn glyph(area: NSRect, name: &str, ink: &NSColor) {
+    let line = (area.size.height / 12.0).max(1.0);
+    let frame = rounded(inset(area, line / 2.0), area.size.height * 0.30);
+    frame.setLineWidth(line);
+    ink.setStroke();
+    frame.stroke();
+    let letter = look::letter(name);
+    if letter.is_empty() {
+        ink.setFill();
+        NSBezierPath::bezierPathWithOvalInRect(inset(
+            rect(
+                area.origin.x + (area.size.width - area.size.height) / 2.0,
+                area.origin.y,
+                area.size.height,
+                area.size.height,
+            ),
+            area.size.height * 0.34,
+        ))
+        .fill();
+        return;
+    }
+    let scale = if letter.is_ascii() { 0.72 } else { 0.62 };
+    let font = font(area.size.height * scale, Weight::Semibold, false);
+    write_centered(&letter, area, &font, ink);
 }
 
 /// 开关的钮在半路上最多被拉长多少。

@@ -430,15 +430,20 @@ pub fn modified(profile: &Profile) -> Option<std::time::SystemTime> {
     std::fs::metadata(path(profile)).ok()?.modified().ok()
 }
 
-/// 菜单栏徽标里写的那个字符：名字里第一个英文字母或数字，字母写成大写。
-/// 名字里一个都没有（比如全是中文）就什么都不写，徽标只是一个带颜色的圆点。
+/// 头像和菜单栏图标上写的那个字：名字里第一个字母、数字或汉字之类的字（哪种文字都算），字母写成大写。
+/// 名字里一个都没有（比如全是符号）就什么都不写。
 // 只有界面程序（`claude-profiles-ui`）用到。
 #[allow(dead_code)]
 pub fn letter(name: &str) -> String {
-    name.chars()
-        .find(char::is_ascii_alphanumeric)
-        .map(|first| first.to_ascii_uppercase().to_string())
-        .unwrap_or_default()
+    let Some(first) = name.chars().find(|c| c.is_alphanumeric()) else {
+        return String::new();
+    };
+    // 有的字母大写是两个字（ß），那就不动它。
+    let mut upper = first.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(one), None) => one.to_string(),
+        _ => first.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -573,10 +578,11 @@ mod tests {
     #[test]
     fn the_menu_bar_letter_is_the_first_ascii_letter_or_digit() {
         assert_eq!(letter("work"), "W");
-        assert_eq!(letter("工作1"), "1");
-        assert_eq!(letter("ßeta"), "E");
-        assert_eq!(letter("个人 side"), "S");
-        assert_eq!(letter("试用"), "");
+        assert_eq!(letter("工作1"), "工");
+        assert_eq!(letter("ßeta"), "ß");
+        assert_eq!(letter("个人 side"), "个");
+        assert_eq!(letter("试用"), "试");
+        assert_eq!(letter("— ·"), "");
         assert_eq!(letter(""), "");
     }
 

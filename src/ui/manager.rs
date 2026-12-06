@@ -774,7 +774,7 @@ impl Canvas {
         );
 
         let Some(entry) = model.entries.get(model.selected) else {
-            theme::avatar(rect(LEFT, 136.0, AVATAR, AVATAR), theme::ACCENT, "", true);
+            theme::avatar(rect(LEFT, 136.0, AVATAR, AVATAR), theme::ACCENT, "");
             theme::write_tracked(
                 EMPTY_TITLE,
                 LEFT,
@@ -807,7 +807,6 @@ impl Canvas {
             rect(LEFT, HEAD_Y + 2.0, AVATAR, AVATAR),
             entry.look.color,
             &entry.name,
-            true,
         );
         theme::write_tracked(
             &middle(&entry.name, 22),
@@ -1072,8 +1071,11 @@ fn draw_preview(theme: &Theme, area: NSRect, entry: &Entry) {
         NSBezierPath::bezierPathWithOvalInRect(dot).fill();
     }
     if look.menu {
-        tint.setFill();
-        theme::rounded(rect(right - 32.0, y + 4.0, 16.0, 9.0), 4.5).fill();
+        // 菜单栏图标不上色，和系统的图标一个颜色：一个描边的小圆角框。
+        let icon = theme::rounded(rect(right - 30.5, y + 4.5, 11.0, 8.0), 2.5);
+        icon.setLineWidth(1.2);
+        theme.secondary().setStroke();
+        icon.stroke();
     }
     if let Some(context) = &context {
         context.restoreGraphicsState();
@@ -1129,11 +1131,7 @@ fn draw_preview(theme: &Theme, area: NSRect, entry: &Entry) {
         );
         tint.setFill();
         theme::rounded(tag, 6.0).fill();
-        let ink = if look.color.is_light() {
-            theme::solid(theme::INK_ON_LIGHT, 1.0)
-        } else {
-            theme::white(0.97)
-        };
+        let ink = theme::ink_on(look.color);
         theme::write_centered(&name, tag, &font, &ink);
     }
 }

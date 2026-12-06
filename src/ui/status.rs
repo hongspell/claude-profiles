@@ -12,6 +12,7 @@
 //! 点了哪一项也只是告诉它（[`Choice`]）。面板窗口只建一个，之后只是摆出来和收起来。
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -19,7 +20,9 @@ use std::time::{Duration, Instant};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSBezierPath, NSButton, NSColor, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventType, NSImage, NSPanel, NSPopUpMenuWindowLevel, NSResponder,
@@ -34,7 +37,7 @@ use crate::look::Color;
 
 /// 徽标那张图的边长。
 const BADGE: f64 = 18.0;
-/// 徽标里那颗胶囊有多高。比图矮一截，和系统自己的菜单栏图标差不多大。
+/// 图标里那个圆角框有多高。比图矮一截，和系统自己的菜单栏图标差不多大。
 const DISC: f64 = 14.0;
 /// 右上角“有事要看”的小圆点的直径。
 const DOT: f64 = 6.0;
@@ -406,7 +409,7 @@ impl Face {
         edge.stroke();
 
         let (name, version) = split_title(&content.title);
-        theme::avatar(rect(14.0, 12.0, 28.0, 28.0), color, name, true);
+        theme::avatar(rect(14.0, 12.0, 28.0, 28.0), color, name);
         theme::write(
             &clipped(name, 22),
             52.0,
@@ -645,43 +648,81 @@ impl Handler {
     }
 }
 
-/// 画徽标：带颜色的圆点（渐变、上沿一道高光），中间一个字符（可以没有）；`attention` 时右上角多一个红点。
-fn badge(letter: &str, color: Color, attention: bool) -> Retained<NSImage> {
+/// 画菜单栏图标：一个圆角框里一个字，只用 `ink` 一种颜色；`attention` 时右上角多一个实心圆点。
+fn badge_in(letter: &str, attention: bool, ink: Retained<NSColor>) -> Retained<NSImage> {
     let letter = letter.to_owned();
     let block = RcBlock::new(move |area: NSRect| -> Bool {
         // 图可能被放大着画（探测用），所以尺寸都按这张图现在的大小算。
         let unit = area.size.width / BADGE;
         let inset = (BADGE - DISC) / 2.0 * unit;
-        theme::badge(
+        theme::glyph(
             rect(
-                area.origin.x,
+                area.origin.x + unit,
                 area.origin.y + inset,
-                area.size.width,
+                area.size.width - 2.0 * unit,
                 DISC * unit,
             ),
-            color,
             &letter,
+            &ink,
         );
         if attention {
             let dot = DOT * unit;
-            let corner = NSPoint::new(
-                area.origin.x + area.size.width - dot - 0.5 * unit,
-                area.origin.y + area.size.height - dot - 0.5 * unit,
-            );
-            // 先垫一圈白的，红点压在什么颜色的圆点上都分得清。
-            NSColor::whiteColor().setFill();
+            ink.setFill();
             NSBezierPath::bezierPathWithOvalInRect(NSRect::new(
-                NSPoint::new(corner.x - unit, corner.y - unit),
-                NSSize::new(dot + 2.0 * unit, dot + 2.0 * unit),
+                NSPoint::new(
+                    area.origin.x + area.size.width - dot,
+                    area.origin.y + area.size.height - dot,
+                ),
+                NSSize::new(dot, dot),
             ))
             .fill();
-            NSColor::systemRedColor().setFill();
-            NSBezierPath::bezierPathWithOvalInRect(NSRect::new(corner, NSSize::new(dot, dot)))
-                .fill();
         }
         Bool::YES
     });
     NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(BADGE, BADGE), false, &block)
+}
+
+/// Claude 自己带的菜单栏图标在它的程序包里叫什么。是一张模板图（只有形状，颜色由系统定）。
+const LOGO: &str = "Contents/Resources/TrayIconTemplate.png";
+
+/// 从一份 Claude 程序包里读它自带的菜单栏图标。读不到（以后的版本改了名字、挪了地方）就没有。
+fn logo(copy: &Path) -> Option<Retained<NSImage>> {
+    let file = copy.join(LOGO);
+    let image =
+        NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(file.to_str()?))?;
+    let size = image.size();
+    (image.isValid() && size.width > 0.0 && size.height > 0.0).then_some(image)
+}
+
+/// 真正放到菜单栏上的图标：一张模板图，颜色由系统按菜单栏的深浅来定，和原生图标一样。
+/// 有 Claude 自带的标志就用它，`attention` 时右上角多一个实心圆点；没有就画一个框里写着首字的。
+fn badge(logo: Option<&Retained<NSImage>>, letter: &str, attention: bool) -> Retained<NSImage> {
+    let image = match logo {
+        Some(logo) => {
+            let logo = logo.clone();
+            let size = logo.size();
+            let block = RcBlock::new(move |area: NSRect| -> Bool {
+                logo.drawInRect(area);
+                if attention {
+                    let dot = DOT * area.size.width / size.width;
+                    NSColor::blackColor().setFill();
+                    NSBezierPath::bezierPathWithOvalInRect(NSRect::new(
+                        NSPoint::new(
+                            area.origin.x + area.size.width - dot - 1.0,
+                            area.origin.y + area.size.height - dot - 2.0,
+                        ),
+                        NSSize::new(dot, dot),
+                    ))
+                    .fill();
+                }
+                Bool::YES
+            });
+            NSImage::imageWithSize_flipped_drawingHandler(size, false, &block)
+        }
+        None => badge_in(letter, attention, NSColor::blackColor()),
+    };
+    image.setTemplate(true);
+    image
 }
 
 /// 把一排徽标放大画在一张图上，上半张垫浅色菜单栏的底、下半张垫深色的，每个徽标再画一个带红点的。
@@ -689,10 +730,13 @@ fn badge(letter: &str, color: Color, attention: bool) -> Retained<NSImage> {
 pub fn sample_sheet(
     samples: &[(String, Color)],
     scale: f64,
+    copy: Option<&Path>,
 ) -> Option<Retained<objc2_foundation::NSData>> {
     let cell = (BADGE + 8.0) * scale;
     let width = cell * (samples.len() as f64) * 2.0;
     let samples = samples.to_vec();
+    // 给了一份 Claude 程序包的话，浅色那一排的头一个换成它自带的标志（模板图是黑的，只在浅底上看得见）。
+    let logo = copy.and_then(logo);
     let block = RcBlock::new(move |area: NSRect| -> Bool {
         for (row, shade) in [(0.0, 0.16), (1.0, 0.93)] {
             NSColor::colorWithSRGBRed_green_blue_alpha(shade, shade, shade, 1.0).setFill();
@@ -700,14 +744,25 @@ pub fn sample_sheet(
                 NSPoint::new(area.origin.x, area.origin.y + row * cell),
                 NSSize::new(area.size.width, cell),
             ));
-            for (index, (letter, color)) in samples.iter().enumerate() {
+            for (index, (letter, _)) in samples.iter().enumerate() {
                 for (slot, attention) in [(0.0, false), (1.0, true)] {
                     let at = NSPoint::new(
                         area.origin.x + ((index as f64) * 2.0 + slot) * cell + 4.0 * scale,
                         area.origin.y + row * cell + 4.0 * scale,
                     );
-                    badge(letter, *color, attention)
-                        .drawInRect(NSRect::new(at, NSSize::new(BADGE * scale, BADGE * scale)));
+                    // 系统给模板图上的颜色：深色菜单栏上是白，浅色上是黑。
+                    let ink = if row == 0.0 {
+                        NSColor::whiteColor()
+                    } else {
+                        NSColor::blackColor()
+                    };
+                    let area = NSRect::new(at, NSSize::new(BADGE * scale, BADGE * scale));
+                    match &logo {
+                        Some(logo) if index == 0 && row == 1.0 => {
+                            badge(Some(logo), letter, attention).drawInRect(area);
+                        }
+                        _ => badge_in(letter, attention, ink).drawInRect(area),
+                    }
                 }
             }
         }
@@ -780,8 +835,10 @@ pub struct Status {
     /// 菜单栏项的点击发给它。留着它，它才活着。
     _handler: Retained<Handler>,
     letter: String,
-    /// 徽标现在画的是什么。没变就不重画。
-    drawn: Cell<Option<(Color, bool)>>,
+    /// Claude 自带的菜单栏标志，读得到的话。
+    logo: Option<Retained<NSImage>>,
+    /// 图标现在画没画“有事要看”的点。没变就不重画。
+    drawn: Cell<Option<bool>>,
 }
 
 impl Status {
@@ -792,6 +849,7 @@ impl Status {
     pub fn new(
         mtm: MainThreadMarker,
         letter: String,
+        copy: Option<&Path>,
         key: &str,
         clicked: impl Fn() -> bool + 'static,
         opening: impl Fn() + 'static,
@@ -873,6 +931,7 @@ impl Status {
             panel,
             _handler: handler,
             letter,
+            logo: copy.and_then(logo),
             drawn: Cell::new(None),
         }
     }
@@ -886,15 +945,15 @@ impl Status {
         }
     }
 
-    /// 徽标用什么颜色、要不要“有事要看”的红点。面板里的光和开关也跟着这个颜色走。
+    /// 面板里用什么颜色、菜单栏图标要不要“有事要看”的点。图标本身不上色，跟系统的菜单栏走。
     pub fn badge(&self, color: Color, attention: bool) {
         self.panel.face.ivars().color.set(color);
         self.panel.face.sync();
-        if self.drawn.replace(Some((color, attention))) == Some((color, attention)) {
+        if self.drawn.replace(Some(attention)) == Some(attention) {
             return;
         }
         if let Some(button) = self.item.button(self.mtm) {
-            button.setImage(Some(&badge(&self.letter, color, attention)));
+            button.setImage(Some(&badge(self.logo.as_ref(), &self.letter, attention)));
         }
     }
 

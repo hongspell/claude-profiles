@@ -444,6 +444,11 @@ impl Overlay {
                 let status = Rc::new(Status::new(
                     self.mtm,
                     look::letter(&self.config.name),
+                    self.config
+                        .profile
+                        .as_ref()
+                        .map(|profile| profile.copy_path())
+                        .as_deref(),
                     &format!("profile-{}", self.config.name),
                     move || clicked.upgrade().is_some_and(|this| this.open_manager()),
                     move || {

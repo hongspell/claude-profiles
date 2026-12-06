@@ -850,7 +850,6 @@ impl GlowButton {
             theme::rect(shape.origin.x + 8.0, middle - 11.0, 22.0, 22.0),
             ivars.tint.get(),
             title,
-            true,
         );
         let ink = if chosen || level > 0.5 {
             theme.text()
@@ -892,11 +891,17 @@ impl GlowButton {
     ) {
         let path = self.outline();
         let grey = |value: f64| {
-            objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(value, value, value, dim)
+            // 带一点暖，和字的颜色是一家。
+            objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(
+                value,
+                value * 0.986,
+                value * 0.954,
+                dim,
+            )
         };
-        // 上沿和下沿的灰度。鼠标停着的时候下沿提亮一点。
+        // 上沿和下沿的灰度。鼠标停着的时候下沿提亮一点。深色外观里不到纯白：一大块纯白太刺眼。
         let (top, bottom) = if theme.dark {
-            (1.0, 0.87 + 0.07 * level)
+            (0.89, 0.80 + 0.06 * level)
         } else {
             (0.20 + 0.05 * level, 0.09 + 0.05 * level)
         };

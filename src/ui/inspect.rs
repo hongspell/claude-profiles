@@ -28,7 +28,8 @@ pub fn run(words: &[&str]) -> Option<ExitCode> {
         ["render", "chooser", count, look, out] => {
             render_chooser(count.parse().ok()?, look, Path::new(out))
         }
-        ["render", "badges", out] => render_badges(Path::new(out)),
+        ["render", "badges", out] => render_badges(Path::new(out), None),
+        ["render", "badges", out, copy] => render_badges(Path::new(out), Some(Path::new(copy))),
         ["render", "motion", look, out] => {
             use objc2_app_kit::NSApplicationActivationPolicy;
             let (mtm, _app) = super::start(NSApplicationActivationPolicy::Accessory)?;
@@ -151,18 +152,18 @@ fn sample_count(what: &str) -> usize {
 }
 
 /// 把调色板里每种颜色的菜单栏徽标画成一张 TIFF：深浅两种菜单栏底色，各带一个有红点的。
-fn render_badges(out: &Path) -> ExitCode {
+fn render_badges(out: &Path, copy: Option<&Path>) -> ExitCode {
     use objc2_app_kit::NSApplicationActivationPolicy;
     let Some(_started) = super::start(NSApplicationActivationPolicy::Accessory) else {
         return ExitCode::FAILURE;
     };
-    let letters = ["W", "P", "S", "", "2", "M", "A", "X"];
+    let letters = ["W", "P", "S", "试", "2", "客", "A", ""];
     let samples: Vec<(String, Color)> = crate::look::PALETTE
         .iter()
         .zip(letters)
         .map(|((_, color), letter)| (letter.to_owned(), *color))
         .collect();
-    let done = status::sample_sheet(&samples, 4.0)
+    let done = status::sample_sheet(&samples, 4.0, copy)
         .ok_or_else(|| "can't render it".to_owned())
         .and_then(|data| {
             std::fs::write(out, data.to_vec()).map_err(|e| format!("can't write it: {e}"))
